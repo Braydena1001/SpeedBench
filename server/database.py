@@ -1,4 +1,5 @@
 
+import os
 from pathlib import Path
 
 from sqlalchemy import (
@@ -10,31 +11,54 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from sqlalchemy.orm import (
+    declarative_base,
+    sessionmaker,
+    relationship,
+)
 
-
-# =====================================================
-# DATABASE LOCATION
-# =====================================================
 
 PROJECT_FOLDER = Path(__file__).resolve().parents[1]
 
-DATABASE_FOLDER = PROJECT_FOLDER / "data"
-DATABASE_FOLDER.mkdir(exist_ok=True)
+# Use PostgreSQL on Render.
+# Use SQLite automatically for local development.
+DATABASE_URL = os.getenv("DATABASE_URL")
 
-DATABASE_PATH = DATABASE_FOLDER / "speedbench_online.db"
+if DATABASE_URL:
+    # Render may provide a postgres:// URL.
+    # SQLAlchemy with psycopg uses postgresql+psycopg://.
+    if DATABASE_URL.startswith("postgres://"):
+        DATABASE_URL = DATABASE_URL.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
 
-DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+    elif DATABASE_URL.startswith("postgresql://"):
+        DATABASE_URL = DATABASE_URL.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
 
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+    )
 
-# =====================================================
-# DATABASE CONNECTION
-# =====================================================
+else:
+    DATABASE_FOLDER = PROJECT_FOLDER / "data"
+    DATABASE_FOLDER.mkdir(exist_ok=True)
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False}
-)
+    DATABASE_PATH = DATABASE_FOLDER / "speedbench_online.db"
+
+    DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+
+    engine = create_engine(
+        DATABASE_URL,
+        connect_args={"check_same_thread": False},
+    )
+
 
 SessionLocal = sessionmaker(
     autocommit=False,
@@ -44,10 +68,6 @@ SessionLocal = sessionmaker(
 
 Base = declarative_base()
 
-
-# =====================================================
-# BENCHMARK SUBMISSION TABLE
-# =====================================================
 
 class BenchmarkSubmission(Base):
 
@@ -81,10 +101,6 @@ class BenchmarkSubmission(Base):
     )
 
 
-# =====================================================
-# BENCHMARK MEASUREMENT TABLE
-# =====================================================
-
 class BenchmarkMeasurement(Base):
 
     __tablename__ = "benchmark_measurements"
@@ -109,21 +125,13 @@ class BenchmarkMeasurement(Base):
     )
 
 
-# =====================================================
-# DATABASE INITIALIZATION
-# =====================================================
-
 def initialize_database():
 
     Base.metadata.create_all(bind=engine)
 
     print("SpeedBench online database initialized!")
-    print(f"Database location: {DATABASE_PATH}")
+    print(f"Database type: {engine.dialect.name}")
 
-
-# =====================================================
-# DATABASE SESSION
-# =====================================================
 
 def get_database():
 
