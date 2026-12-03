@@ -4,11 +4,15 @@ import requests
 
 class SpeedBenchAPI:
 
-    def __init__(self, base_url="http://127.0.0.1:8000"):
+    # Cloud API is now the default.
+    # You can still override this URL for local development.
+    def __init__(
+        self,
+        base_url="https://speedbench-api.onrender.com"
+    ):
 
         self.base_url = base_url.rstrip("/")
-
-        self.timeout = 15
+        self.timeout = 30
 
     # =================================================
     # SERVER CONNECTION
@@ -17,7 +21,6 @@ class SpeedBenchAPI:
     def check_connection(self):
 
         try:
-
             response = requests.get(
                 f"{self.base_url}/health",
                 timeout=self.timeout
@@ -28,7 +31,6 @@ class SpeedBenchAPI:
             return True
 
         except requests.RequestException:
-
             return False
 
     # =================================================
