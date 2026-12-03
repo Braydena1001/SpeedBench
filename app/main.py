@@ -1,0 +1,1821 @@
+
+import sys
+import re
+import math
+from datetime import datetime
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QHBoxLayout,
+    QFrame,
+    QStackedWidget,
+    QMessageBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QComboBox,
+    QScrollArea,
+    QCheckBox,
+    QProgressBar,
+    QTextEdit,
+)
+
+from PySide6.QtCore import Qt
+
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+
+from app.system.hardware import get_system_info
+from app.core.benchmark import BenchmarkRunner
+from app.core.database import SpeedBenchDatabase
+from app.core.api_client import SpeedBenchAPI
+
+
+class SpeedBench(QMainWindow):
+
+    BENCHMARK_VERSION = "0.1.0"
+
+    def __init__(self):
+        super().__init__()
+
+        self.system_info = get_system_info()
+        self.database = SpeedBenchDatabase()
+        self.benchmark_runner = BenchmarkRunner(self)
+
+        # Online API client
+        self.api = SpeedBenchAPI()
+
+        # Most recently completed benchmark
+        self.last_benchmark_results = None
+        self.last_submission_id = None
+
+        self.benchmark_runner.process.finished.connect(
+            self.benchmark_finished
+        )
+
+        self.benchmark_runner.output_received.connect(
+            self.handle_live_output
+        )
+
+        self.dataset_sizes = [
+            100000,
+            1000000,
+            10000000
+        ]
+
+        self.algorithms = [
+            "Merge Sort",
+            "Quick Sort",
+            "Heap Sort",
+            "std::sort"
+        ]
+
+        self.test_count = self.database.get_result_count()
+
+        self.latest_merge_time = (
+            self.database.get_latest_merge_result(
+                self.system_info["cpu_name"]
+            )
+        )
+
+        self.best_merge_time = (
+            self.database.get_best_merge_result(
+                self.system_info["cpu_name"]
+            )
+        )
+
+        self.current_datasets = []
+        self.completed_stages = 0
+        self.total_stages = 0
+        self.current_dataset = None
+        self.current_algorithm = None
+
+        self.setWindowTitle("SpeedBench")
+        self.resize(1250, 820)
+        self.setMinimumSize(1000, 650)
+
+        self.setStyleSheet("""
+            QMainWindow {
+                background-color: #111318;
+            }
+
+            QWidget {
+                color: #E8EAF0;
+                font-family: Segoe UI;
+                font-size: 14px;
+            }
+
+            QFrame#Sidebar {
+                background-color: #191C23;
+                border-right: 1px solid #292D36;
+            }
+
+            QLabel#Logo {
+                font-size: 25px;
+                font-weight: bold;
+                color: #FFFFFF;
+                padding: 15px;
+            }
+
+            QLabel#PageTitle {
+                font-size: 27px;
+                font-weight: bold;
+                color: #FFFFFF;
+            }
+
+            QLabel#Muted {
+                color: #9299A8;
+            }
+
+            QPushButton {
+                background-color: #242832;
+                border: none;
+                border-radius: 7px;
+                padding: 12px;
+                text-align: left;
+            }
+
+            QPushButton:hover {
+                background-color: #343A48;
+            }
+
+            QPushButton#ActiveNav {
+                background-color: #315BEA;
+                color: white;
+            }
+
+            QPushButton#RunButton {
+                background-color: #315BEA;
+                color: white;
+                font-size: 16px;
+                font-weight: bold;
+                padding: 16px;
+                text-align: center;
+            }
+
+            QPushButton#RunButton:hover {
+                background-color: #416CFB;
+            }
+
+            QPushButton#RunButton:disabled {
+                background-color: #343A48;
+                color: #9299A8;
+            }
+
+            QPushButton#UploadButton {
+                background-color: #167B55;
+                color: white;
+                font-size: 15px;
+                font-weight: bold;
+                padding: 14px;
+                text-align: center;
+            }
+
+            QPushButton#UploadButton:hover {
+                background-color: #1B9869;
+            }
+
+            QPushButton#UploadButton:disabled {
+                background-color: #343A48;
+                color: #9299A8;
+            }
+
+            QFrame#Panel {
+                background-color: #191C23;
+                border: 1px solid #292D36;
+                border-radius: 10px;
+            }
+
+            QTableWidget {
+                background-color: #191C23;
+                border: 1px solid #292D36;
+                gridline-color: #292D36;
+                selection-background-color: #315BEA;
+                selection-color: white;
+            }
+
+            QHeaderView::section {
+                background-color: #242832;
+                color: #E8EAF0;
+                padding: 8px;
+                border: none;
+            }
+
+            QComboBox {
+                background-color: #242832;
+                border: 1px solid #343A48;
+                border-radius: 6px;
+                padding: 9px;
+                min-width: 130px;
+            }
+
+            QComboBox QAbstractItemView {
+                background-color: #242832;
+                selection-background-color: #315BEA;
+                color: white;
+            }
+
+            QScrollArea {
+                border: none;
+                background-color: #111318;
+            }
+
+            QTextEdit {
+                background-color: #0C0E12;
+                border: 1px solid #292D36;
+                border-radius: 7px;
+                color: #B8C9D8;
+                font-family: Consolas;
+                font-size: 12px;
+                padding: 10px;
+            }
+
+            QProgressBar {
+                background-color: #242832;
+                border: none;
+                border-radius: 5px;
+                height: 15px;
+                text-align: center;
+            }
+
+            QProgressBar::chunk {
+                background-color: #315BEA;
+                border-radius: 5px;
+            }
+
+            QCheckBox {
+                spacing: 9px;
+            }
+
+            QCheckBox::indicator {
+                width: 18px;
+                height: 18px;
+            }
+        """)
+
+        # Main container
+        central = QWidget()
+        self.setCentralWidget(central)
+
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # Sidebar
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(220)
+
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(12, 15, 12, 15)
+
+        logo = QLabel("SpeedBench")
+        logo.setObjectName("Logo")
+
+        sidebar_layout.addWidget(logo)
+        sidebar_layout.addSpacing(20)
+
+        self.pages = QStackedWidget()
+
+        navigation = [
+            ("Dashboard", 0),
+            ("Benchmark", 1),
+            ("Leaderboards", 2),
+            ("History", 3),
+            ("Settings", 4),
+        ]
+
+        self.nav_buttons = []
+
+        for name, index in navigation:
+
+            button = QPushButton(name)
+
+            button.setCursor(
+                Qt.CursorShape.PointingHandCursor
+            )
+
+            button.clicked.connect(
+                lambda checked=False, i=index:
+                self.change_page(i)
+            )
+
+            sidebar_layout.addWidget(button)
+            self.nav_buttons.append(button)
+
+        sidebar_layout.addStretch()
+
+        version = QLabel("SpeedBench v0.6.0")
+        version.setObjectName("Muted")
+
+        version.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+
+        sidebar_layout.addWidget(version)
+
+        # Pages
+        self.pages.addWidget(self.create_dashboard())
+        self.pages.addWidget(self.create_benchmark_page())
+        self.pages.addWidget(self.create_leaderboards_page())
+        self.pages.addWidget(self.create_history_page())
+        self.pages.addWidget(self.create_placeholder("Settings"))
+
+        main_layout.addWidget(sidebar)
+        main_layout.addWidget(self.pages)
+
+        self.change_page(0)
+
+    # =================================================
+    # DASHBOARD
+    # =================================================
+
+    def create_dashboard(self):
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("Dashboard")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "Monitor your system and run CPU sorting benchmarks."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        cpu_panel = QFrame()
+        cpu_panel.setObjectName("Panel")
+
+        cpu_layout = QVBoxLayout(cpu_panel)
+        cpu_layout.setContentsMargins(22, 20, 22, 20)
+
+        cpu_heading = QLabel("PROCESSOR")
+        cpu_heading.setObjectName("Muted")
+
+        cpu_name = QLabel(self.system_info["cpu_name"])
+        cpu_name.setStyleSheet(
+            "font-size: 21px; font-weight: bold;"
+        )
+
+        cpu_specs = QLabel(
+            f'{self.system_info["physical_cores"]} Physical Cores  |  '
+            f'{self.system_info["logical_threads"]} Logical Threads  |  '
+            f'{self.system_info["total_ram"]} GB RAM'
+        )
+        cpu_specs.setObjectName("Muted")
+
+        cpu_layout.addWidget(cpu_heading)
+        cpu_layout.addWidget(cpu_name)
+        cpu_layout.addWidget(cpu_specs)
+
+        layout.addWidget(cpu_panel)
+
+        # Statistics
+        stats_layout = QHBoxLayout()
+
+        latest_panel = QFrame()
+        latest_panel.setObjectName("Panel")
+        latest_layout = QVBoxLayout(latest_panel)
+        latest_layout.setContentsMargins(18, 18, 18, 18)
+
+        latest_heading = QLabel("Latest 1M Merge Sort")
+        latest_heading.setObjectName("Muted")
+
+        self.latest_merge_label = QLabel(
+            self.format_time(self.latest_merge_time)
+        )
+        self.latest_merge_label.setStyleSheet(
+            "font-size: 19px; font-weight: bold;"
+        )
+
+        latest_layout.addWidget(latest_heading)
+        latest_layout.addWidget(self.latest_merge_label)
+
+        best_panel = QFrame()
+        best_panel.setObjectName("Panel")
+        best_layout = QVBoxLayout(best_panel)
+        best_layout.setContentsMargins(18, 18, 18, 18)
+
+        best_heading = QLabel("Best 1M Merge Sort")
+        best_heading.setObjectName("Muted")
+
+        self.best_merge_label = QLabel(
+            self.format_time(self.best_merge_time)
+        )
+        self.best_merge_label.setStyleSheet(
+            "font-size: 19px; font-weight: bold;"
+        )
+
+        best_layout.addWidget(best_heading)
+        best_layout.addWidget(self.best_merge_label)
+
+        tests_panel = QFrame()
+        tests_panel.setObjectName("Panel")
+        tests_layout = QVBoxLayout(tests_panel)
+        tests_layout.setContentsMargins(18, 18, 18, 18)
+
+        tests_heading = QLabel("Benchmark Sessions")
+        tests_heading.setObjectName("Muted")
+
+        self.tests_completed_label = QLabel(str(self.test_count))
+        self.tests_completed_label.setStyleSheet(
+            "font-size: 19px; font-weight: bold;"
+        )
+
+        tests_layout.addWidget(tests_heading)
+        tests_layout.addWidget(self.tests_completed_label)
+
+        stats_layout.addWidget(latest_panel)
+        stats_layout.addWidget(best_panel)
+        stats_layout.addWidget(tests_panel)
+
+        layout.addLayout(stats_layout)
+
+        # Latest results
+        results_panel = QFrame()
+        results_panel.setObjectName("Panel")
+
+        results_layout = QVBoxLayout(results_panel)
+        results_layout.setContentsMargins(22, 20, 22, 20)
+
+        results_heading = QLabel(
+            "LATEST BENCHMARK RESULTS — 1 MILLION NUMBERS"
+        )
+        results_heading.setObjectName("Muted")
+
+        results_layout.addWidget(results_heading)
+
+        self.algorithm_labels = {}
+
+        for algorithm in self.algorithms:
+
+            label = QLabel(f"{algorithm}: Not run yet")
+            label.setStyleSheet(
+                "font-size: 16px; font-weight: bold;"
+            )
+
+            self.algorithm_labels[algorithm] = label
+            results_layout.addWidget(label)
+
+        layout.addWidget(results_panel)
+
+        # Performance chart
+        chart_panel = QFrame()
+        chart_panel.setObjectName("Panel")
+
+        chart_layout = QVBoxLayout(chart_panel)
+        chart_layout.setContentsMargins(22, 20, 22, 20)
+        chart_layout.setSpacing(15)
+
+        chart_heading = QLabel("PERFORMANCE HISTORY")
+        chart_heading.setObjectName("Muted")
+        chart_layout.addWidget(chart_heading)
+
+        chart_filters = QHBoxLayout()
+
+        self.chart_algorithm_filter = QComboBox()
+        self.chart_algorithm_filter.addItems(self.algorithms)
+
+        self.chart_dataset_filter = QComboBox()
+        self.chart_dataset_filter.addItem("100K", 100000)
+        self.chart_dataset_filter.addItem("1M", 1000000)
+        self.chart_dataset_filter.addItem("10M", 10000000)
+        self.chart_dataset_filter.setCurrentIndex(1)
+
+        chart_filters.addWidget(QLabel("Algorithm:"))
+        chart_filters.addWidget(self.chart_algorithm_filter)
+        chart_filters.addSpacing(15)
+        chart_filters.addWidget(QLabel("Dataset:"))
+        chart_filters.addWidget(self.chart_dataset_filter)
+        chart_filters.addStretch()
+
+        chart_layout.addLayout(chart_filters)
+
+        self.performance_figure = Figure(
+            figsize=(9, 3),
+            dpi=100,
+            facecolor="#191C23"
+        )
+
+        self.performance_canvas = FigureCanvasQTAgg(
+            self.performance_figure
+        )
+        self.performance_canvas.setMinimumHeight(280)
+
+        chart_layout.addWidget(self.performance_canvas)
+
+        self.chart_status = QLabel("")
+        self.chart_status.setObjectName("Muted")
+        chart_layout.addWidget(self.chart_status)
+
+        layout.addWidget(chart_panel)
+
+        self.chart_algorithm_filter.currentIndexChanged.connect(
+            self.refresh_performance_chart
+        )
+
+        self.chart_dataset_filter.currentIndexChanged.connect(
+            self.refresh_performance_chart
+        )
+
+        self.refresh_performance_chart()
+
+        # Dashboard benchmark button
+        self.run_button = QPushButton("Run CPU Benchmark")
+        self.run_button.setObjectName("RunButton")
+
+        self.run_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+
+        self.run_button.clicked.connect(
+            self.run_all_benchmarks
+        )
+
+        layout.addWidget(self.run_button)
+        layout.addSpacing(10)
+
+        scroll_area.setWidget(page)
+
+        return scroll_area
+
+    # =================================================
+    # BENCHMARK PAGE
+    # =================================================
+
+    def create_benchmark_page(self):
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("CPU Benchmark")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "Configure and run sorting performance tests."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        # Dataset selection
+        selection_panel = QFrame()
+        selection_panel.setObjectName("Panel")
+
+        selection_layout = QVBoxLayout(selection_panel)
+        selection_layout.setContentsMargins(22, 20, 22, 20)
+        selection_layout.setSpacing(14)
+
+        selection_heading = QLabel("DATASET CONFIGURATION")
+        selection_heading.setObjectName("Muted")
+
+        selection_layout.addWidget(selection_heading)
+
+        self.dataset_checkboxes = {}
+
+        dataset_options = [
+            ("100,000 numbers (100K)", 100000),
+            ("1,000,000 numbers (1M)", 1000000),
+            ("10,000,000 numbers (10M)", 10000000)
+        ]
+
+        for label, size in dataset_options:
+
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(True)
+
+            self.dataset_checkboxes[size] = checkbox
+            selection_layout.addWidget(checkbox)
+
+        selection_note = QLabel(
+            "All four algorithms will run on each selected dataset."
+        )
+        selection_note.setObjectName("Muted")
+
+        selection_layout.addWidget(selection_note)
+
+        layout.addWidget(selection_panel)
+
+        # Benchmark configuration
+        config_panel = QFrame()
+        config_panel.setObjectName("Panel")
+
+        config_layout = QVBoxLayout(config_panel)
+        config_layout.setContentsMargins(22, 20, 22, 20)
+
+        config_heading = QLabel("BENCHMARK CONFIGURATION")
+        config_heading.setObjectName("Muted")
+
+        config_layout.addWidget(config_heading)
+
+        config_layout.addWidget(
+            QLabel("Sorting algorithms: Merge Sort, Quick Sort, Heap Sort, std::sort")
+        )
+
+        config_layout.addWidget(
+            QLabel("Warm-up runs: 1")
+        )
+
+        config_layout.addWidget(
+            QLabel("Measured repetitions: 5")
+        )
+
+        config_layout.addWidget(
+            QLabel("Measurement: Median execution time")
+        )
+
+        config_layout.addWidget(
+            QLabel("Execution mode: Single-threaded")
+        )
+
+        layout.addWidget(config_panel)
+
+        # Status panel
+        status_panel = QFrame()
+        status_panel.setObjectName("Panel")
+
+        status_layout = QVBoxLayout(status_panel)
+        status_layout.setContentsMargins(22, 20, 22, 20)
+        status_layout.setSpacing(12)
+
+        status_heading = QLabel("BENCHMARK STATUS")
+        status_heading.setObjectName("Muted")
+
+        self.benchmark_status = QLabel("Ready")
+        self.benchmark_status.setStyleSheet(
+            "font-size: 19px; font-weight: bold;"
+        )
+
+        self.benchmark_stage = QLabel(
+            "Select your datasets and start a benchmark."
+        )
+        self.benchmark_stage.setObjectName("Muted")
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+
+        status_layout.addWidget(status_heading)
+        status_layout.addWidget(self.benchmark_status)
+        status_layout.addWidget(self.benchmark_stage)
+        status_layout.addWidget(self.progress_bar)
+
+        layout.addWidget(status_panel)
+
+        # Run button
+        self.benchmark_page_button = QPushButton(
+            "Start Selected Benchmark"
+        )
+
+        self.benchmark_page_button.setObjectName("RunButton")
+
+        self.benchmark_page_button.clicked.connect(
+            self.run_selected_benchmarks
+        )
+
+        layout.addWidget(self.benchmark_page_button)
+
+        # Online upload button
+        self.upload_results_button = QPushButton(
+            "Upload Results to Online Leaderboard"
+        )
+
+        self.upload_results_button.setObjectName("UploadButton")
+        self.upload_results_button.setEnabled(False)
+
+        self.upload_results_button.setToolTip(
+            "Complete a benchmark before uploading its results."
+        )
+
+        self.upload_results_button.clicked.connect(
+            self.upload_benchmark_results
+        )
+
+        layout.addWidget(self.upload_results_button)
+
+        # Live console
+        console_panel = QFrame()
+        console_panel.setObjectName("Panel")
+
+        console_layout = QVBoxLayout(console_panel)
+        console_layout.setContentsMargins(22, 20, 22, 20)
+        console_layout.setSpacing(12)
+
+        console_heading = QLabel("LIVE ENGINE OUTPUT")
+        console_heading.setObjectName("Muted")
+
+        self.benchmark_console = QTextEdit()
+        self.benchmark_console.setReadOnly(True)
+        self.benchmark_console.setMinimumHeight(260)
+
+        self.benchmark_console.setPlaceholderText(
+            "Benchmark engine output will appear here..."
+        )
+
+        console_layout.addWidget(console_heading)
+        console_layout.addWidget(self.benchmark_console)
+
+        layout.addWidget(console_panel)
+
+        # Results table
+        results_panel = QFrame()
+        results_panel.setObjectName("Panel")
+
+        results_layout = QVBoxLayout(results_panel)
+        results_layout.setContentsMargins(22, 20, 22, 20)
+
+        results_heading = QLabel("SESSION RESULTS")
+        results_heading.setObjectName("Muted")
+
+        results_layout.addWidget(results_heading)
+
+        self.benchmark_results_table = QTableWidget()
+        self.benchmark_results_table.setColumnCount(3)
+
+        self.benchmark_results_table.setHorizontalHeaderLabels([
+            "Dataset",
+            "Algorithm",
+            "Median Time"
+        ])
+
+        self.benchmark_results_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        self.benchmark_results_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+
+        self.benchmark_results_table.setAlternatingRowColors(True)
+
+        results_layout.addWidget(self.benchmark_results_table)
+
+        layout.addWidget(results_panel)
+        layout.addStretch()
+
+        scroll_area.setWidget(page)
+
+        return scroll_area
+
+    # =================================================
+    # BENCHMARK START
+    # =================================================
+
+    def run_all_benchmarks(self):
+
+        self.start_benchmark(self.dataset_sizes)
+
+    def run_selected_benchmarks(self):
+
+        selected = [
+            size
+            for size, checkbox in self.dataset_checkboxes.items()
+            if checkbox.isChecked()
+        ]
+
+        if not selected:
+
+            QMessageBox.warning(
+                self,
+                "No Datasets Selected",
+                "Select at least one dataset size."
+            )
+
+            return
+
+        self.start_benchmark(selected)
+
+    def start_benchmark(self, dataset_sizes):
+
+        if self.benchmark_runner.is_running():
+            return
+
+        self.current_datasets = list(dataset_sizes)
+
+        self.completed_stages = 0
+        self.total_stages = len(dataset_sizes) * len(self.algorithms)
+
+        self.current_dataset = None
+        self.current_algorithm = None
+
+        self.last_benchmark_results = None
+        self.last_submission_id = None
+
+        self.upload_results_button.setEnabled(False)
+        self.upload_results_button.setText(
+            "Upload Results to Online Leaderboard"
+        )
+
+        self.progress_bar.setValue(0)
+
+        self.benchmark_console.clear()
+        self.benchmark_results_table.setRowCount(0)
+
+        self.benchmark_status.setText("Running")
+        self.benchmark_stage.setText(
+            "Starting benchmark engine..."
+        )
+
+        self.benchmark_page_button.setEnabled(False)
+        self.benchmark_page_button.setText("Benchmark Running...")
+
+        self.run_button.setEnabled(False)
+        self.run_button.setText("Benchmark Running...")
+
+        try:
+
+            self.benchmark_runner.start(dataset_sizes)
+
+        except Exception as error:
+
+            self.reset_benchmark_controls()
+
+            self.benchmark_status.setText("Failed")
+
+            QMessageBox.critical(
+                self,
+                "Benchmark Error",
+                str(error)
+            )
+
+    # =================================================
+    # LIVE OUTPUT
+    # =================================================
+
+    def handle_live_output(self, text):
+
+        self.benchmark_console.moveCursor(
+            self.benchmark_console.textCursor().MoveOperation.End
+        )
+
+        self.benchmark_console.insertPlainText(text)
+
+        scrollbar = self.benchmark_console.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+        combined = self.benchmark_runner.output
+
+        dataset_match = re.findall(
+            r"DATASET SIZE:\s*(\d+)\s+NUMBERS",
+            combined
+        )
+
+        if dataset_match:
+
+            self.current_dataset = int(dataset_match[-1])
+
+        algorithm_match = re.findall(
+            r"Running (Merge Sort|Quick Sort|Heap Sort|std::sort)\.\.\.",
+            combined
+        )
+
+        if algorithm_match:
+
+            latest_algorithm = algorithm_match[-1]
+
+            if latest_algorithm != self.current_algorithm:
+
+                self.current_algorithm = latest_algorithm
+                self.completed_stages += 1
+
+            dataset_label = (
+                f"{self.current_dataset:,}"
+                if self.current_dataset
+                else "Preparing dataset"
+            )
+
+            self.benchmark_stage.setText(
+                f"Running {latest_algorithm} — {dataset_label} numbers"
+            )
+
+            if self.total_stages:
+
+                progress = int(
+                    self.completed_stages / self.total_stages * 100
+                )
+
+                self.progress_bar.setValue(
+                    min(progress, 99)
+                )
+
+    # =================================================
+    # BENCHMARK COMPLETION
+    # =================================================
+
+    def benchmark_finished(self, exit_code, exit_status):
+
+        self.benchmark_runner.read_output()
+        self.benchmark_runner.read_error()
+
+        self.reset_benchmark_controls()
+
+        output = self.benchmark_runner.output
+
+        if exit_code != 0:
+
+            self.benchmark_status.setText("Failed")
+            self.benchmark_stage.setText(
+                "The benchmark engine encountered an error."
+            )
+
+            QMessageBox.critical(
+                self,
+                "Benchmark Failed",
+                output or "The benchmark engine exited unexpectedly."
+            )
+
+            return
+
+        results = self.parse_benchmark_output(output)
+
+        # Validate selected datasets
+        for dataset_size in self.current_datasets:
+
+            if dataset_size not in results:
+
+                self.benchmark_status.setText("Failed")
+
+                QMessageBox.warning(
+                    self,
+                    "Results Error",
+                    f"Missing results for {dataset_size:,} numbers."
+                )
+
+                return
+
+            for algorithm in self.algorithms:
+
+                if algorithm not in results[dataset_size]:
+
+                    self.benchmark_status.setText("Failed")
+
+                    QMessageBox.warning(
+                        self,
+                        "Results Error",
+                        f"Missing {algorithm} results for "
+                        f"{dataset_size:,} numbers."
+                    )
+
+                    return
+
+        try:
+
+            self.database.save_benchmark_run(
+                cpu_name=self.system_info["cpu_name"],
+                results=results,
+                warmup_runs=1,
+                repetitions=5,
+                execution_mode="Single-threaded"
+            )
+
+        except Exception as error:
+
+            self.benchmark_status.setText("Failed")
+
+            QMessageBox.critical(
+                self,
+                "Database Error",
+                f"The benchmark completed, but saving failed:\n\n{error}"
+            )
+
+            return
+
+        # Keep the completed results available for online submission
+        self.last_benchmark_results = results
+
+        self.upload_results_button.setEnabled(True)
+        self.upload_results_button.setText(
+            "Upload Results to Online Leaderboard"
+        )
+
+        # Update status
+        self.benchmark_status.setText("Completed")
+        self.benchmark_stage.setText(
+            "All selected benchmarks completed successfully."
+        )
+
+        self.progress_bar.setValue(100)
+
+        # Update Dashboard
+        self.test_count = self.database.get_result_count()
+
+        self.tests_completed_label.setText(
+            str(self.test_count)
+        )
+
+        self.latest_merge_time = (
+            self.database.get_latest_merge_result(
+                self.system_info["cpu_name"]
+            )
+        )
+
+        self.best_merge_time = (
+            self.database.get_best_merge_result(
+                self.system_info["cpu_name"]
+            )
+        )
+
+        self.latest_merge_label.setText(
+            self.format_time(self.latest_merge_time)
+        )
+
+        self.best_merge_label.setText(
+            self.format_time(self.best_merge_time)
+        )
+
+        # Update 1M Dashboard results if included
+        if 1000000 in results:
+
+            million_results = results[1000000]
+
+            for algorithm in self.algorithms:
+
+                self.algorithm_labels[algorithm].setText(
+                    f"{algorithm}: {million_results[algorithm]:.4f} ms"
+                )
+
+        # Populate Benchmark page results
+        self.populate_benchmark_results(results)
+
+        # Refresh other pages
+        self.refresh_history()
+        self.refresh_leaderboard()
+        self.refresh_performance_chart()
+
+        QMessageBox.information(
+            self,
+            "Benchmark Complete",
+            f"{len(self.current_datasets) * 4} measurements "
+            "were saved successfully!\n\n"
+            "You can now upload these results to the online leaderboard."
+        )
+
+    def reset_benchmark_controls(self):
+
+        self.benchmark_page_button.setEnabled(True)
+        self.benchmark_page_button.setText(
+            "Start Selected Benchmark"
+        )
+
+        self.run_button.setEnabled(True)
+        self.run_button.setText("Run CPU Benchmark")
+
+    def populate_benchmark_results(self, results):
+
+        rows = []
+
+        for dataset_size, algorithms in results.items():
+
+            for algorithm, time_ms in algorithms.items():
+
+                rows.append((
+                    dataset_size,
+                    algorithm,
+                    time_ms
+                ))
+
+        self.benchmark_results_table.setRowCount(len(rows))
+
+        for row, (dataset_size, algorithm, time_ms) in enumerate(rows):
+
+            if dataset_size >= 1000000:
+                dataset_label = f"{dataset_size // 1000000}M"
+            else:
+                dataset_label = f"{dataset_size // 1000}K"
+
+            values = [
+                dataset_label,
+                algorithm,
+                f"{time_ms:.4f} ms"
+            ]
+
+            for column, value in enumerate(values):
+
+                item = QTableWidgetItem(str(value))
+
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignCenter
+                )
+
+                self.benchmark_results_table.setItem(
+                    row,
+                    column,
+                    item
+                )
+
+    # =================================================
+    # ONLINE SUBMISSION
+    # =================================================
+
+    def upload_benchmark_results(self):
+
+        if not self.last_benchmark_results:
+
+            QMessageBox.warning(
+                self,
+                "No Benchmark Results",
+                "Run a benchmark before uploading results."
+            )
+
+            return
+
+        if self.last_submission_id is not None:
+
+            QMessageBox.information(
+                self,
+                "Already Uploaded",
+                f"This benchmark was already uploaded.\n\n"
+                f"Submission ID: {self.last_submission_id}"
+            )
+
+            return
+
+        self.upload_results_button.setEnabled(False)
+        self.upload_results_button.setText("Uploading Results...")
+
+        QApplication.processEvents()
+
+        try:
+
+            response = self.api.submit_benchmark(
+                hardware=self.system_info,
+                results=self.last_benchmark_results,
+                benchmark_version=self.BENCHMARK_VERSION
+            )
+
+            self.last_submission_id = response["submission_id"]
+
+            self.upload_results_button.setText(
+                f"Uploaded — Submission #{self.last_submission_id}"
+            )
+
+            QMessageBox.information(
+                self,
+                "Upload Successful",
+                "Your benchmark results were uploaded successfully!\n\n"
+                f"Submission ID: {self.last_submission_id}\n"
+                f"Benchmark version: {self.BENCHMARK_VERSION}"
+            )
+
+            self.refresh_leaderboard()
+
+        except Exception as error:
+
+            self.upload_results_button.setEnabled(True)
+            self.upload_results_button.setText(
+                "Upload Results to Online Leaderboard"
+            )
+
+            QMessageBox.critical(
+                self,
+                "Upload Failed",
+                str(error)
+            )
+
+    # =================================================
+    # PARSE ENGINE OUTPUT
+    # =================================================
+
+    def parse_benchmark_output(self, output):
+
+        results = {}
+
+        sections = re.finditer(
+            r"DATASET SIZE:\s*(\d+)\s+NUMBERS(.*?)(?=DATASET SIZE:|ALL BENCHMARKS COMPLETE|BENCHMARK VERIFICATION FAILED|\Z)",
+            output,
+            re.DOTALL
+        )
+
+        for section in sections:
+
+            dataset_size = int(section.group(1))
+            section_text = section.group(2)
+
+            algorithm_results = {}
+
+            for algorithm in self.algorithms:
+
+                escaped_name = re.escape(algorithm)
+
+                match = re.search(
+                    escaped_name
+                    + r"\s+median:\s*([\d.]+)\s*ms",
+                    section_text
+                )
+
+                if match:
+
+                    algorithm_results[algorithm] = float(
+                        match.group(1)
+                    )
+
+            if algorithm_results:
+                results[dataset_size] = algorithm_results
+
+        return results
+
+    # =================================================
+    # PERFORMANCE CHART
+    # =================================================
+
+    def refresh_performance_chart(self):
+
+        if not hasattr(self, "performance_canvas"):
+            return
+
+        algorithm = self.chart_algorithm_filter.currentText()
+        dataset_size = self.chart_dataset_filter.currentData()
+
+        history = self.database.get_all_history()
+
+        filtered_results = []
+
+        for result in history:
+
+            if result["cpu_name"] != self.system_info["cpu_name"]:
+                continue
+
+            if result["dataset_size"] != dataset_size:
+                continue
+
+            time_value = result.get(
+                self.get_algorithm_column(algorithm)
+            )
+
+            if time_value is None:
+                continue
+
+            filtered_results.append({
+                "run_id": result["run_id"],
+                "date": result["benchmark_date"],
+                "time": time_value
+            })
+
+        filtered_results.sort(
+            key=lambda result: result["run_id"]
+        )
+
+        self.performance_figure.clear()
+
+        axes = self.performance_figure.add_subplot(111)
+        axes.set_facecolor("#191C23")
+
+        axes.tick_params(
+            colors="#9299A8",
+            labelsize=9
+        )
+
+        axes.xaxis.label.set_color("#9299A8")
+        axes.yaxis.label.set_color("#9299A8")
+        axes.title.set_color("#FFFFFF")
+
+        for spine in axes.spines.values():
+            spine.set_color("#343A48")
+
+        axes.grid(
+            True,
+            color="#343A48",
+            linestyle="--",
+            linewidth=0.6,
+            alpha=0.7
+        )
+
+        if not filtered_results:
+
+            axes.text(
+                0.5,
+                0.5,
+                "No benchmark history available",
+                color="#9299A8",
+                fontsize=13,
+                ha="center",
+                va="center",
+                transform=axes.transAxes
+            )
+
+            axes.set_xticks([])
+            axes.set_yticks([])
+
+            self.chart_status.setText(
+                "Run a benchmark to begin tracking your performance."
+            )
+
+        else:
+
+            times = [
+                result["time"]
+                for result in filtered_results
+            ]
+
+            session_numbers = list(
+                range(1, len(times) + 1)
+            )
+
+            axes.plot(
+                session_numbers,
+                times,
+                marker="o",
+                markersize=7,
+                linewidth=2,
+                color="#4D79FF"
+            )
+
+            axes.set_title(
+                f"{algorithm} — {dataset_size:,} numbers",
+                fontsize=12,
+                pad=15
+            )
+
+            axes.set_xlabel("Benchmark Session")
+            axes.set_ylabel("Execution Time (ms)")
+
+            tick_step = max(
+                1,
+                math.ceil(len(filtered_results) / 8)
+            )
+
+            tick_positions = list(
+                range(1, len(times) + 1, tick_step)
+            )
+
+            if tick_positions[-1] != len(times):
+                tick_positions.append(len(times))
+
+            tick_labels = []
+
+            for position in tick_positions:
+
+                date_text = filtered_results[position - 1]["date"]
+
+                try:
+
+                    date_value = datetime.fromisoformat(
+                        date_text
+                    )
+
+                    tick_labels.append(
+                        date_value.strftime("%m/%d %H:%M")
+                    )
+
+                except ValueError:
+
+                    tick_labels.append(str(position))
+
+            axes.set_xticks(
+                tick_positions,
+                tick_labels
+            )
+
+            axes.tick_params(
+                axis="x",
+                labelrotation=25
+            )
+
+            axes.set_xlim(0.5, len(times) + 0.5)
+
+            self.chart_status.setText(
+                f"{len(filtered_results)} benchmark session(s) displayed. "
+                f"Latest result: {times[-1]:.4f} ms."
+            )
+
+        self.performance_figure.tight_layout()
+        self.performance_canvas.draw()
+
+    @staticmethod
+    def get_algorithm_column(algorithm):
+
+        columns = {
+            "Merge Sort": "merge_sort_ms",
+            "Quick Sort": "quick_sort_ms",
+            "Heap Sort": "heap_sort_ms",
+            "std::sort": "std_sort_ms"
+        }
+
+        return columns[algorithm]
+
+    # =================================================
+    # LEADERBOARDS
+    # =================================================
+
+    def create_leaderboards_page(self):
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("CPU Leaderboards")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "Compare processor performance locally or with other users online."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        filters_layout = QHBoxLayout()
+
+        self.algorithm_filter = QComboBox()
+        self.algorithm_filter.addItems(self.algorithms)
+
+        self.dataset_filter = QComboBox()
+        self.dataset_filter.addItem("100,000 numbers (100K)", 100000)
+        self.dataset_filter.addItem("1,000,000 numbers (1M)", 1000000)
+        self.dataset_filter.addItem("10,000,000 numbers (10M)", 10000000)
+
+        self.leaderboard_source_filter = QComboBox()
+        self.leaderboard_source_filter.addItems([
+            "Local",
+            "Online"
+        ])
+
+        filters_layout.addWidget(QLabel("Source:"))
+        filters_layout.addWidget(self.leaderboard_source_filter)
+        filters_layout.addSpacing(15)
+
+        filters_layout.addWidget(QLabel("Algorithm:"))
+        filters_layout.addWidget(self.algorithm_filter)
+        filters_layout.addSpacing(20)
+
+        filters_layout.addWidget(QLabel("Dataset:"))
+        filters_layout.addWidget(self.dataset_filter)
+        filters_layout.addStretch()
+
+        layout.addLayout(filters_layout)
+
+        description = QLabel(
+            "Rankings are calculated using the median of recorded benchmark sessions."
+        )
+        description.setObjectName("Muted")
+        layout.addWidget(description)
+
+        self.online_warning_label = QLabel(
+            "Development server: online rankings may contain test submissions."
+        )
+        self.online_warning_label.setObjectName("Muted")
+        self.online_warning_label.setWordWrap(True)
+        self.online_warning_label.hide()
+
+        layout.addWidget(self.online_warning_label)
+
+        self.leaderboard_table = QTableWidget()
+        self.leaderboard_table.setColumnCount(4)
+
+        self.leaderboard_table.setHorizontalHeaderLabels([
+            "Rank",
+            "Processor",
+            "Median Time",
+            "Sessions"
+        ])
+
+        self.leaderboard_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        self.leaderboard_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+
+        self.leaderboard_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+
+        self.leaderboard_table.setAlternatingRowColors(True)
+
+        layout.addWidget(self.leaderboard_table)
+
+        self.leaderboard_status = QLabel("")
+        self.leaderboard_status.setObjectName("Muted")
+        layout.addWidget(self.leaderboard_status)
+
+        layout.addStretch()
+
+        self.algorithm_filter.currentIndexChanged.connect(
+            self.refresh_leaderboard
+        )
+
+        self.dataset_filter.currentIndexChanged.connect(
+            self.refresh_leaderboard
+        )
+
+        self.leaderboard_source_filter.currentIndexChanged.connect(
+            self.refresh_leaderboard
+        )
+
+        self.refresh_leaderboard()
+
+        return page
+
+    def refresh_leaderboard(self):
+
+        algorithm = self.algorithm_filter.currentText()
+        dataset_size = self.dataset_filter.currentData()
+        source = self.leaderboard_source_filter.currentText()
+
+        self.leaderboard_table.setRowCount(0)
+
+        # Local leaderboard
+        if source == "Local":
+
+            self.online_warning_label.hide()
+
+            results = self.database.get_leaderboard(
+                algorithm,
+                dataset_size
+            )
+
+            self.leaderboard_table.setRowCount(len(results))
+
+            for row, result in enumerate(results):
+
+                values = [
+                    str(result["rank"]),
+                    result["cpu_name"],
+                    f'{result["median_time"]:.4f} ms',
+                    str(result["test_count"])
+                ]
+
+                for column, value in enumerate(values):
+
+                    item = QTableWidgetItem(str(value))
+
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignCenter
+                    )
+
+                    self.leaderboard_table.setItem(
+                        row,
+                        column,
+                        item
+                    )
+
+            if results:
+
+                self.leaderboard_status.setText(
+                    f"{len(results)} processor model(s) found in local history."
+                )
+
+            else:
+
+                self.leaderboard_status.setText(
+                    "No local benchmark results are available for this selection yet."
+                )
+
+            return
+
+        # Online leaderboard
+        self.online_warning_label.show()
+        self.leaderboard_status.setText(
+            "Connecting to the SpeedBench server..."
+        )
+
+        QApplication.processEvents()
+
+        try:
+
+            response = self.api.get_leaderboard(
+                algorithm=algorithm,
+                dataset_size=dataset_size,
+                benchmark_version=self.BENCHMARK_VERSION
+            )
+
+            results = response.get("results", [])
+
+            self.leaderboard_table.setRowCount(len(results))
+
+            for row, result in enumerate(results):
+
+                values = [
+                    str(result["rank"]),
+                    result["cpu_name"],
+                    f'{result["median_time_ms"]:.4f} ms',
+                    str(result["submission_count"])
+                ]
+
+                for column, value in enumerate(values):
+
+                    item = QTableWidgetItem(str(value))
+
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignCenter
+                    )
+
+                    self.leaderboard_table.setItem(
+                        row,
+                        column,
+                        item
+                    )
+
+            if results:
+
+                self.leaderboard_status.setText(
+                    f"{len(results)} processor model(s) found online. "
+                    "Lower benchmark times receive higher rankings."
+                )
+
+            else:
+
+                self.leaderboard_status.setText(
+                    "The online server is connected, but no results "
+                    "are available for this selection."
+                )
+
+        except Exception as error:
+
+            self.leaderboard_status.setText(
+                f"Could not retrieve online leaderboard: {error}"
+            )
+
+    # =================================================
+    # HISTORY
+    # =================================================
+
+    def create_history_page(self):
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("Benchmark History")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "View your previous sorting benchmark measurements."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        self.history_table = QTableWidget()
+        self.history_table.setColumnCount(7)
+
+        self.history_table.setHorizontalHeaderLabels([
+            "Date",
+            "Processor",
+            "Dataset",
+            "Merge Sort",
+            "Quick Sort",
+            "Heap Sort",
+            "std::sort"
+        ])
+
+        self.history_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+
+        self.history_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+
+        self.history_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+
+        self.history_table.setAlternatingRowColors(True)
+
+        layout.addWidget(self.history_table)
+
+        self.refresh_history()
+
+        return page
+
+    def refresh_history(self):
+
+        results = self.database.get_all_history()
+
+        self.history_table.setRowCount(len(results))
+
+        for row, result in enumerate(results):
+
+            dataset_size = result["dataset_size"]
+
+            if dataset_size >= 1000000:
+                dataset_label = f"{dataset_size // 1000000}M"
+            else:
+                dataset_label = f"{dataset_size // 1000}K"
+
+            values = [
+                result["benchmark_date"].replace("T", " "),
+                result["cpu_name"],
+                dataset_label,
+                self.format_time(result["merge_sort_ms"]),
+                self.format_time(result["quick_sort_ms"]),
+                self.format_time(result["heap_sort_ms"]),
+                self.format_time(result["std_sort_ms"])
+            ]
+
+            for column, value in enumerate(values):
+
+                item = QTableWidgetItem(str(value))
+
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignCenter
+                )
+
+                self.history_table.setItem(
+                    row,
+                    column,
+                    item
+                )
+
+    # =================================================
+    # PLACEHOLDER
+    # =================================================
+
+    def create_placeholder(self, page_name):
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+
+        title = QLabel(page_name)
+        title.setObjectName("PageTitle")
+
+        description = QLabel(
+            f"The {page_name.lower()} section is under development."
+        )
+        description.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addStretch()
+
+        return page
+
+    # =================================================
+    # NAVIGATION
+    # =================================================
+
+    def change_page(self, index):
+
+        self.pages.setCurrentIndex(index)
+
+        for i, button in enumerate(self.nav_buttons):
+
+            if i == index:
+                button.setObjectName("ActiveNav")
+            else:
+                button.setObjectName("")
+
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+        if index == 0:
+            self.refresh_performance_chart()
+
+        if index == 2:
+            self.refresh_leaderboard()
+
+        if index == 3:
+            self.refresh_history()
+
+    # =================================================
+    # FORMATTING
+    # =================================================
+
+    @staticmethod
+    def format_time(value):
+
+        if value is None:
+            return "No results yet"
+
+        return f"{value:.3f} ms"
+
+
+if __name__ == "__main__":
+
+    app = QApplication(sys.argv)
+
+    window = SpeedBench()
+    window.show()
+
+    sys.exit(app.exec())

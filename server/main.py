@@ -1,0 +1,252 @@
+
+
+from datetime import datetime, timezone
+import statistics
+
+from fastapi import FastAPI, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from .database import (
+    initialize_database,
+    get_database,
+    BenchmarkSubmission,
+    BenchmarkMeasurement,
+)
+
+from .models import (
+    BenchmarkSubmissionInput,
+    BenchmarkSubmissionResponse,
+    ALLOWED_ALGORITHMS,
+    ALLOWED_DATASET_SIZES,
+)
+
+
+
+# =====================================================
+# APPLICATION CONFIGURATION
+# =====================================================
+
+APP_NAME = "SpeedBench API"
+APP_VERSION = "0.1.0"
+
+app = FastAPI(
+    title=APP_NAME,
+    description="Online benchmarking API for SpeedBench.",
+    version=APP_VERSION,
+)
+
+
+# =====================================================
+# DATABASE INITIALIZATION
+# =====================================================
+
+@app.on_event("startup")
+def startup_event():
+
+    initialize_database()
+
+
+# =====================================================
+# ROOT ENDPOINT
+# =====================================================
+
+@app.get("/")
+def root():
+
+    return {
+        "application": APP_NAME,
+        "version": APP_VERSION,
+        "status": "online",
+        "message": "Welcome to the SpeedBench API!"
+    }
+
+
+# =====================================================
+# HEALTH CHECK
+# =====================================================
+
+@app.get("/health")
+def health_check():
+
+    return {
+        "status": "healthy",
+        "database": "configured"
+    }
+
+
+# =====================================================
+# SUBMIT BENCHMARK RESULTS
+# =====================================================
+
+@app.post(
+    "/submissions",
+    response_model=BenchmarkSubmissionResponse
+)
+def submit_benchmark(
+    submission: BenchmarkSubmissionInput,
+    database: Session = Depends(get_database)
+):
+
+    try:
+
+        database_submission = BenchmarkSubmission(
+            cpu_name=submission.cpu_name,
+            physical_cores=submission.physical_cores,
+            logical_threads=submission.logical_threads,
+            total_ram_gb=submission.total_ram_gb,
+            benchmark_version=submission.benchmark_version,
+            execution_mode=submission.execution_mode,
+            submission_date=datetime.now(timezone.utc),
+        )
+
+        database.add(database_submission)
+        database.flush()
+
+        for measurement in submission.measurements:
+
+            database_measurement = BenchmarkMeasurement(
+                submission_id=database_submission.id,
+                dataset_size=measurement.dataset_size,
+                algorithm=measurement.algorithm,
+                time_ms=measurement.time_ms,
+            )
+
+            database.add(database_measurement)
+
+        database.commit()
+
+        return BenchmarkSubmissionResponse(
+            submission_id=database_submission.id,
+            message="Benchmark submitted successfully!",
+            benchmark_version=submission.benchmark_version,
+        )
+
+    except Exception:
+
+        database.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save benchmark submission."
+        )
+
+
+# =====================================================
+# GLOBAL LEADERBOARD
+# =====================================================
+
+@app.get("/leaderboard")
+def get_leaderboard(
+    algorithm: str = Query(...),
+    dataset_size: int = Query(...),
+    benchmark_version: str = Query(...),
+    database: Session = Depends(get_database)
+):
+
+    if algorithm not in ALLOWED_ALGORITHMS:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported sorting algorithm."
+        )
+
+    if dataset_size not in ALLOWED_DATASET_SIZES:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported dataset size."
+        )
+
+    rows = (
+        database.query(
+            BenchmarkSubmission.cpu_name,
+            BenchmarkMeasurement.time_ms
+        )
+        .join(
+            BenchmarkMeasurement,
+            BenchmarkSubmission.id == BenchmarkMeasurement.submission_id
+        )
+        .filter(
+            BenchmarkMeasurement.algorithm == algorithm,
+            BenchmarkMeasurement.dataset_size == dataset_size,
+            BenchmarkSubmission.benchmark_version == benchmark_version,
+            BenchmarkSubmission.execution_mode == "Single-threaded",
+        )
+        .all()
+    )
+
+    grouped_results = {}
+
+    for cpu_name, time_ms in rows:
+
+        if cpu_name not in grouped_results:
+            grouped_results[cpu_name] = []
+
+        grouped_results[cpu_name].append(time_ms)
+
+    leaderboard = []
+
+    for cpu_name, times in grouped_results.items():
+
+        leaderboard.append({
+            "cpu_name": cpu_name,
+            "median_time_ms": statistics.median(times),
+            "submission_count": len(times),
+        })
+
+    leaderboard.sort(
+        key=lambda result: result["median_time_ms"]
+    )
+
+    for rank, result in enumerate(leaderboard, start=1):
+        result["rank"] = rank
+
+    return {
+        "algorithm": algorithm,
+        "dataset_size": dataset_size,
+        "benchmark_version": benchmark_version,
+        "results": leaderboard,
+    }
+
+
+# =====================================================
+# VIEW SUBMISSION DETAILS
+# =====================================================
+
+@app.get("/submissions/{submission_id}")
+def get_submission(
+    submission_id: int,
+    database: Session = Depends(get_database)
+):
+
+    submission = (
+        database.query(BenchmarkSubmission)
+        .filter(BenchmarkSubmission.id == submission_id)
+        .first()
+    )
+
+    if submission is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Submission not found."
+        )
+
+    return {
+        "submission_id": submission.id,
+        "cpu_name": submission.cpu_name,
+        "physical_cores": submission.physical_cores,
+        "logical_threads": submission.logical_threads,
+        "total_ram_gb": submission.total_ram_gb,
+        "benchmark_version": submission.benchmark_version,
+        "execution_mode": submission.execution_mode,
+        "submission_date": submission.submission_date,
+        "measurements": [
+            {
+                "dataset_size": measurement.dataset_size,
+                "algorithm": measurement.algorithm,
+                "time_ms": measurement.time_ms,
+            }
+            for measurement in submission.measurements
+        ],
+    }
