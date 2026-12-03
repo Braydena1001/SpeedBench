@@ -4,6 +4,8 @@ import re
 import math
 from datetime import datetime
 
+from app.ui.beta_access import BetaAccessSettings
+
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -324,7 +326,7 @@ class SpeedBench(QMainWindow):
         self.pages.addWidget(self.create_benchmark_page())
         self.pages.addWidget(self.create_leaderboards_page())
         self.pages.addWidget(self.create_history_page())
-        self.pages.addWidget(self.create_placeholder("Settings"))
+        self.pages.addWidget(BetaAccessSettings(self.api))
 
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.pages)

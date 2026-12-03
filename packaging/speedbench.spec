@@ -1,0 +1,117 @@
+
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_all
+
+
+# =================================================
+# PROJECT PATHS
+# =================================================
+
+# SPECPATH points to the packaging directory.
+PROJECT_FOLDER = Path(SPECPATH).resolve().parent
+
+MAIN_SCRIPT = PROJECT_FOLDER / "app" / "main.py"
+
+ENGINE_EXECUTABLE = (
+    PROJECT_FOLDER
+    / "engine"
+    / "build"
+    / "Release"
+    / "SpeedBenchEngine.exe"
+)
+
+
+if not MAIN_SCRIPT.exists():
+    raise FileNotFoundError(
+        f"SpeedBench main.py not found: {MAIN_SCRIPT}"
+    )
+
+if not ENGINE_EXECUTABLE.exists():
+    raise FileNotFoundError(
+        f"C++ benchmark engine not found: {ENGINE_EXECUTABLE}"
+    )
+
+
+# =================================================
+# COLLECT MATPLOTLIB DEPENDENCIES
+# =================================================
+
+matplotlib_datas, matplotlib_binaries, matplotlib_hiddenimports = (
+    collect_all("matplotlib")
+)
+
+
+# =================================================
+# ANALYZE APPLICATION
+# =================================================
+
+a = Analysis(
+    [str(MAIN_SCRIPT)],
+
+    pathex=[
+        str(PROJECT_FOLDER)
+    ],
+
+    binaries=[
+        *matplotlib_binaries,
+        (
+            str(ENGINE_EXECUTABLE),
+            "engine/build/Release"
+        )
+    ],
+
+    datas=matplotlib_datas,
+
+    hiddenimports=[
+        *matplotlib_hiddenimports,
+        "matplotlib.backends.backend_qtagg",
+    ],
+
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+
+
+# =================================================
+# CREATE PYTHON ARCHIVE
+# =================================================
+
+pyz = PYZ(a.pure)
+
+
+# =================================================
+# CREATE WINDOWS EXECUTABLE
+# =================================================
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="SpeedBench",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    disable_windowed_traceback=False,
+)
+
+
+# =================================================
+# COLLECT FINAL APPLICATION FOLDER
+# =================================================
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    name="SpeedBench",
+)

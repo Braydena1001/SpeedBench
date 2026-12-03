@@ -1,10 +1,14 @@
 
 import os
 
+import keyring
 import requests
 
 
 class SpeedBenchAPI:
+
+    SERVICE_NAME = "SpeedBench"
+    ACCOUNT_NAME = "beta_access_token"
 
     def __init__(
         self,
@@ -15,11 +19,85 @@ class SpeedBenchAPI:
         self.base_url = base_url.rstrip("/")
         self.timeout = 30
 
-        # Read the private beta token from Windows.
-        self.beta_token = (
-            beta_token
-            or os.getenv("SPEEDBENCH_BETA_TOKEN")
-        )
+        # Explicit token takes priority.
+        # Otherwise check Windows Credential Manager,
+        # then fall back to the environment variable.
+
+        self.beta_token = beta_token
+
+        if not self.beta_token:
+            try:
+                self.beta_token = keyring.get_password(
+                    self.SERVICE_NAME,
+                    self.ACCOUNT_NAME
+                )
+            except Exception:
+                self.beta_token = None
+
+        if not self.beta_token:
+            self.beta_token = os.getenv(
+                "SPEEDBENCH_BETA_TOKEN"
+            )
+
+    # =================================================
+    # SAVE BETA TOKEN
+    # =================================================
+
+    def save_beta_token(self, token):
+
+        token = token.strip()
+
+        if not token:
+            raise ValueError(
+                "Beta access token cannot be empty."
+            )
+
+        try:
+            keyring.set_password(
+                self.SERVICE_NAME,
+                self.ACCOUNT_NAME,
+                token
+            )
+
+            self.beta_token = token
+
+            return True
+
+        except Exception:
+            raise RuntimeError(
+                "Could not save beta access token. "
+                "Check Windows Credential Manager."
+            ) from None
+
+    # =================================================
+    # REMOVE BETA TOKEN
+    # =================================================
+
+    def clear_beta_token(self):
+
+        try:
+            keyring.delete_password(
+                self.SERVICE_NAME,
+                self.ACCOUNT_NAME
+            )
+
+        except keyring.errors.PasswordDeleteError:
+            pass
+
+        except Exception:
+            raise RuntimeError(
+                "Could not remove beta access token."
+            ) from None
+
+        self.beta_token = None
+
+    # =================================================
+    # CHECK TOKEN STATUS
+    # =================================================
+
+    def has_beta_token(self):
+
+        return bool(self.beta_token)
 
     # =================================================
     # SERVER CONNECTION
@@ -49,7 +127,7 @@ class SpeedBenchAPI:
         if not self.beta_token:
             raise RuntimeError(
                 "Private beta access token is missing. "
-                "Please configure SPEEDBENCH_BETA_TOKEN."
+                "Please enter your SpeedBench beta access key."
             )
 
         return {
@@ -90,7 +168,6 @@ class SpeedBenchAPI:
         }
 
         try:
-
             response = requests.post(
                 f"{self.base_url}/submissions",
                 json=payload,
@@ -103,7 +180,6 @@ class SpeedBenchAPI:
             return response.json()
 
         except requests.RequestException as error:
-
             raise RuntimeError(
                 f"Could not submit benchmark: {error}"
             ) from error
@@ -120,7 +196,6 @@ class SpeedBenchAPI:
     ):
 
         try:
-
             response = requests.get(
                 f"{self.base_url}/leaderboard",
                 params={
@@ -136,7 +211,6 @@ class SpeedBenchAPI:
             return response.json()
 
         except requests.RequestException as error:
-
             raise RuntimeError(
                 f"Could not retrieve leaderboard: {error}"
             ) from error

@@ -14,7 +14,11 @@ __pycache__/
 engine/build/
 build/
 dist/
-*.spec
+
+# Allow the SpeedBench PyInstaller configuration
+!packaging/
+packaging/*.spec
+!packaging/speedbench.spec
 
 # Local databases and data
 data/

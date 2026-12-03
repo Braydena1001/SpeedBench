@@ -1,4 +1,6 @@
 
+import os
+import shutil
 import sqlite3
 import statistics
 
@@ -10,22 +12,50 @@ class SpeedBenchDatabase:
 
     def __init__(self):
 
-        project_folder = Path(__file__).resolve().parents[2]
+        # Windows persistent application-data directory
+        local_app_data = os.getenv("LOCALAPPDATA")
 
-        data_folder = project_folder / "data"
-        data_folder.mkdir(exist_ok=True)
+        if local_app_data:
+            data_folder = Path(local_app_data) / "SpeedBench"
+        else:
+            # Fallback for systems without LOCALAPPDATA
+            data_folder = Path.home() / ".speedbench"
+
+        data_folder.mkdir(parents=True, exist_ok=True)
 
         self.database_path = data_folder / "speedbench.db"
+
+        # Preserve an existing development database.
+        project_folder = Path(__file__).resolve().parents[2]
+        old_database = project_folder / "data" / "speedbench.db"
+
+        if (
+            not self.database_path.exists()
+            and old_database.exists()
+        ):
+            shutil.copy2(
+                old_database,
+                self.database_path
+            )
 
         self.create_tables()
         self.migrate_old_results()
 
+    # =================================================
+    # DATABASE CONNECTION
+    # =================================================
+
     def connect(self):
 
         connection = sqlite3.connect(self.database_path)
+
         connection.execute("PRAGMA foreign_keys = ON")
 
         return connection
+
+    # =================================================
+    # CREATE TABLES
+    # =================================================
 
     def create_tables(self):
 
@@ -70,6 +100,10 @@ class SpeedBenchDatabase:
                     UNIQUE (run_id, dataset_size, algorithm)
                 )
             """)
+
+    # =================================================
+    # MIGRATE OLD RESULTS
+    # =================================================
 
     def migrate_old_results(self):
 
@@ -151,6 +185,10 @@ class SpeedBenchDatabase:
                     std_time
                 ))
 
+    # =================================================
+    # SAVE BENCHMARK RUN
+    # =================================================
+
     def save_benchmark_run(
         self,
         cpu_name,
@@ -205,6 +243,10 @@ class SpeedBenchDatabase:
                     ))
 
         return run_id
+
+    # =================================================
+    # RETRIEVE BENCHMARK HISTORY
+    # =================================================
 
     def get_all_history(self):
 
@@ -266,6 +308,10 @@ class SpeedBenchDatabase:
             """).fetchone()
 
             return result[0]
+
+    # =================================================
+    # MERGE SORT RESULTS
+    # =================================================
 
     def get_latest_merge_result(
         self,
@@ -360,7 +406,6 @@ class SpeedBenchDatabase:
                 dataset_size
             )).fetchall()
 
-        # Group measurements by processor model
         grouped_results = {}
 
         for cpu_name, time_ms in rows:
@@ -380,7 +425,6 @@ class SpeedBenchDatabase:
                 "test_count": len(times)
             })
 
-        # Fastest processor receives rank 1
         leaderboard.sort(
             key=lambda result: result["median_time"]
         )
