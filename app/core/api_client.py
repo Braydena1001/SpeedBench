@@ -1,18 +1,25 @@
 
+import os
+
 import requests
 
 
 class SpeedBenchAPI:
 
-    # Cloud API is now the default.
-    # You can still override this URL for local development.
     def __init__(
         self,
-        base_url="https://speedbench-api.onrender.com"
+        base_url="https://speedbench-api.onrender.com",
+        beta_token=None
     ):
 
         self.base_url = base_url.rstrip("/")
         self.timeout = 30
+
+        # Read the private beta token from Windows.
+        self.beta_token = (
+            beta_token
+            or os.getenv("SPEEDBENCH_BETA_TOKEN")
+        )
 
     # =================================================
     # SERVER CONNECTION
@@ -32,6 +39,22 @@ class SpeedBenchAPI:
 
         except requests.RequestException:
             return False
+
+    # =================================================
+    # SUBMISSION AUTHENTICATION
+    # =================================================
+
+    def get_submission_headers(self):
+
+        if not self.beta_token:
+            raise RuntimeError(
+                "Private beta access token is missing. "
+                "Please configure SPEEDBENCH_BETA_TOKEN."
+            )
+
+        return {
+            "X-Beta-Token": self.beta_token
+        }
 
     # =================================================
     # SUBMIT BENCHMARK
@@ -71,6 +94,7 @@ class SpeedBenchAPI:
             response = requests.post(
                 f"{self.base_url}/submissions",
                 json=payload,
+                headers=self.get_submission_headers(),
                 timeout=self.timeout
             )
 

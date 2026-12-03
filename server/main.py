@@ -1,9 +1,18 @@
 
-
-from datetime import datetime, timezone
+import os
+import secrets
 import statistics
 
-from fastapi import FastAPI, Depends, HTTPException, Query
+from datetime import datetime, timezone
+
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    Query,
+    Header,
+)
+
 from sqlalchemy.orm import Session
 
 from .database import (
@@ -21,7 +30,6 @@ from .models import (
 )
 
 
-
 # =====================================================
 # APPLICATION CONFIGURATION
 # =====================================================
@@ -34,6 +42,39 @@ app = FastAPI(
     description="Online benchmarking API for SpeedBench.",
     version=APP_VERSION,
 )
+
+
+# =====================================================
+# BETA AUTHENTICATION
+# =====================================================
+
+def verify_beta_token(
+    x_beta_token: str = Header(default=None)
+):
+
+    expected_token = os.getenv("SPEEDBENCH_BETA_TOKEN")
+
+    if not expected_token:
+
+        raise HTTPException(
+            status_code=503,
+            detail="Beta submissions are temporarily unavailable."
+        )
+
+    if (
+        not x_beta_token
+        or not secrets.compare_digest(
+            x_beta_token,
+            expected_token
+        )
+    ):
+
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing beta access token."
+        )
+
+    return True
 
 
 # =====================================================
@@ -80,7 +121,8 @@ def health_check():
 
 @app.post(
     "/submissions",
-    response_model=BenchmarkSubmissionResponse
+    response_model=BenchmarkSubmissionResponse,
+    dependencies=[Depends(verify_beta_token)]
 )
 def submit_benchmark(
     submission: BenchmarkSubmissionInput,
