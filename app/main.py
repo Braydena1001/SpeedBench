@@ -2,9 +2,12 @@
 import sys
 import re
 import math
+import tempfile
+from pathlib import Path
 from datetime import datetime
 
 from app.ui.beta_access import BetaAccessSettings
+from app.ui.sorting_visualizer import SortingVisualizer
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -55,6 +58,11 @@ class SpeedBench(QMainWindow):
         # Most recently completed benchmark
         self.last_benchmark_results = None
         self.last_submission_id = None
+        self.visualization_trace_path = None
+
+        # Remember which benchmark the visualization trace belongs to.
+        self.pending_visualization_algorithm = None
+        self.pending_visualization_dataset = None
 
         self.benchmark_runner.process.finished.connect(
             self.benchmark_finished
@@ -62,6 +70,10 @@ class SpeedBench(QMainWindow):
 
         self.benchmark_runner.output_received.connect(
             self.handle_live_output
+        )
+
+        self.benchmark_runner.visualization_finished.connect(
+            self.handle_visualization_finished
         )
 
         self.dataset_sizes = [
@@ -289,7 +301,8 @@ class SpeedBench(QMainWindow):
             ("Benchmark", 1),
             ("Leaderboards", 2),
             ("History", 3),
-            ("Settings", 4),
+            ("Visualizer", 4),
+            ("Settings", 5),
         ]
 
         self.nav_buttons = []
@@ -326,6 +339,10 @@ class SpeedBench(QMainWindow):
         self.pages.addWidget(self.create_benchmark_page())
         self.pages.addWidget(self.create_leaderboards_page())
         self.pages.addWidget(self.create_history_page())
+
+        self.sorting_visualizer = SortingVisualizer()
+        self.pages.addWidget(self.sorting_visualizer)
+
         self.pages.addWidget(BetaAccessSettings(self.api))
 
         main_layout.addWidget(sidebar)
@@ -717,6 +734,78 @@ class SpeedBench(QMainWindow):
 
         layout.addWidget(self.upload_results_button)
 
+        # C++ sorting visualization
+        visualization_panel = QFrame()
+        visualization_panel.setObjectName("Panel")
+
+        visualization_layout = QVBoxLayout(visualization_panel)
+        visualization_layout.setContentsMargins(22, 20, 22, 20)
+        visualization_layout.setSpacing(12)
+
+        visualization_heading = QLabel("SORTING VISUALIZATION")
+        visualization_heading.setObjectName("Muted")
+
+        visualization_description = QLabel(
+            "After a benchmark completes, generate a separate C++ "
+            "operation trace for one algorithm and dataset."
+        )
+        visualization_description.setWordWrap(True)
+        visualization_description.setObjectName("Muted")
+
+        visualization_controls = QHBoxLayout()
+
+        self.visualization_algorithm_selector = QComboBox()
+        self.visualization_algorithm_selector.addItems(self.algorithms)
+
+        self.visualization_dataset_selector = QComboBox()
+        self.visualization_dataset_selector.addItem("100K", 100000)
+        self.visualization_dataset_selector.addItem("1M", 1000000)
+        self.visualization_dataset_selector.addItem("10M", 10000000)
+        self.visualization_dataset_selector.setEnabled(False)
+
+        visualization_controls.addWidget(QLabel("Algorithm:"))
+        visualization_controls.addWidget(
+            self.visualization_algorithm_selector
+        )
+        visualization_controls.addSpacing(12)
+        visualization_controls.addWidget(QLabel("Dataset:"))
+        visualization_controls.addWidget(
+            self.visualization_dataset_selector
+        )
+
+        self.generate_visualization_button = QPushButton(
+            "Generate & Open Visualization"
+        )
+        self.generate_visualization_button.setObjectName("RunButton")
+        self.generate_visualization_button.setEnabled(False)
+        self.generate_visualization_button.clicked.connect(
+            self.generate_selected_visualization
+        )
+
+        self.visualization_status_label = QLabel(
+            "Complete a benchmark to enable visualization."
+        )
+        self.visualization_status_label.setObjectName("Muted")
+        self.visualization_status_label.setWordWrap(True)
+
+        std_sort_note = QLabel(
+            "Note: std::sort uses a progressive sorted-output demonstration; "
+            "it does not expose its internal operations."
+        )
+        std_sort_note.setObjectName("Muted")
+        std_sort_note.setWordWrap(True)
+
+        visualization_layout.addWidget(visualization_heading)
+        visualization_layout.addWidget(visualization_description)
+        visualization_layout.addLayout(visualization_controls)
+        visualization_layout.addWidget(
+            self.generate_visualization_button
+        )
+        visualization_layout.addWidget(self.visualization_status_label)
+        visualization_layout.addWidget(std_sort_note)
+
+        layout.addWidget(visualization_panel)
+
         # Live console
         console_panel = QFrame()
         console_panel.setObjectName("Panel")
@@ -814,6 +903,15 @@ class SpeedBench(QMainWindow):
         if self.benchmark_runner.is_running():
             return
 
+        if self.benchmark_runner.is_visualization_running():
+            QMessageBox.warning(
+                self,
+                "Visualization Running",
+                "Wait for the current visualization trace to finish "
+                "before starting another benchmark."
+            )
+            return
+
         self.current_datasets = list(dataset_sizes)
 
         self.completed_stages = 0
@@ -824,6 +922,19 @@ class SpeedBench(QMainWindow):
 
         self.last_benchmark_results = None
         self.last_submission_id = None
+        self.visualization_trace_path = None
+
+        self.pending_visualization_algorithm = None
+        self.pending_visualization_dataset = None
+
+        self.generate_visualization_button.setEnabled(False)
+        self.generate_visualization_button.setText(
+            "Generate & Open Visualization"
+        )
+        self.visualization_dataset_selector.setEnabled(False)
+        self.visualization_status_label.setText(
+            "Visualization will be available after the benchmark completes."
+        )
 
         self.upload_results_button.setEnabled(False)
         self.upload_results_button.setText(
@@ -861,6 +972,201 @@ class SpeedBench(QMainWindow):
                 "Benchmark Error",
                 str(error)
             )
+
+    # =================================================
+    # C++ VISUALIZATION
+    # =================================================
+
+    def generate_selected_visualization(self):
+
+        if not self.last_benchmark_results:
+            QMessageBox.warning(
+                self,
+                "No Completed Benchmark",
+                "Complete a benchmark before generating a visualization."
+            )
+            return
+
+        algorithm_name = (
+            self.visualization_algorithm_selector.currentText()
+        )
+
+        dataset_size = (
+            self.visualization_dataset_selector.currentData()
+        )
+
+        if dataset_size not in self.last_benchmark_results:
+            QMessageBox.warning(
+                self,
+                "Dataset Not Benchmarked",
+                "The selected dataset was not included in the last "
+                "completed benchmark."
+            )
+            return
+
+        algorithm_codes = {
+            "Merge Sort": "merge",
+            "Quick Sort": "quick",
+            "Heap Sort": "heap",
+            "std::sort": "std"
+        }
+
+        algorithm_code = algorithm_codes[algorithm_name]
+
+        trace_folder = (
+            Path(tempfile.gettempdir())
+            / "SpeedBench"
+            / "visualizations"
+        )
+
+        trace_folder.mkdir(parents=True, exist_ok=True)
+
+        trace_path = trace_folder / (
+            f"{algorithm_code}_{dataset_size}.txt"
+        )
+
+        self.visualization_trace_path = trace_path
+
+        # Remember the exact benchmark associated with this trace.
+        self.pending_visualization_algorithm = algorithm_name
+        self.pending_visualization_dataset = dataset_size
+
+        self.generate_visualization_button.setEnabled(False)
+        self.generate_visualization_button.setText(
+            "Generating Visualization..."
+        )
+
+        self.visualization_status_label.setText(
+            f"Generating {algorithm_name} trace for "
+            f"{dataset_size:,} numbers..."
+        )
+
+        try:
+
+            self.benchmark_runner.generate_visualization_trace(
+                algorithm=algorithm_code,
+                dataset_size=dataset_size,
+                output_path=trace_path
+            )
+
+        except Exception as error:
+
+            self.generate_visualization_button.setEnabled(True)
+            self.generate_visualization_button.setText(
+                "Generate & Open Visualization"
+            )
+
+            self.visualization_status_label.setText(
+                "Could not start visualization generation."
+            )
+
+            QMessageBox.critical(
+                self,
+                "Visualization Error",
+                str(error)
+            )
+
+    def handle_visualization_finished(self, success, message):
+
+        self.generate_visualization_button.setEnabled(
+            bool(self.last_benchmark_results)
+        )
+
+        self.generate_visualization_button.setText(
+            "Generate & Open Visualization"
+        )
+
+        if not success:
+
+            self.visualization_status_label.setText(
+                "Visualization generation failed."
+            )
+
+            QMessageBox.critical(
+                self,
+                "Visualization Failed",
+                message or "The C++ visualization process failed."
+            )
+
+            return
+
+        trace_path = self.visualization_trace_path
+
+        if trace_path is None or not trace_path.exists():
+
+            self.visualization_status_label.setText(
+                "The engine finished, but the trace file was not found."
+            )
+
+            QMessageBox.critical(
+                self,
+                "Trace File Missing",
+                "The visualization engine did not produce the expected "
+                "trace file."
+            )
+
+            return
+
+        # Retrieve the benchmark selection associated with this trace.
+        dataset_size = self.pending_visualization_dataset
+        algorithm_name = self.pending_visualization_algorithm
+
+        # Make sure the corresponding benchmark results still exist.
+        if (
+            not self.last_benchmark_results
+            or dataset_size not in self.last_benchmark_results
+            or algorithm_name not in self.last_benchmark_results[dataset_size]
+        ):
+
+            self.visualization_status_label.setText(
+                "Benchmark results could not be matched to this visualization."
+            )
+
+            QMessageBox.warning(
+                self,
+                "Benchmark Data Missing",
+                "The visualization trace exists, but the corresponding "
+                "benchmark results could not be found."
+            )
+
+            return
+
+        try:
+
+            # Load the C++ visualization trace first.
+            self.sorting_visualizer.load_trace_file(
+                str(trace_path)
+            )
+
+            # Retrieve all four actual median measurements for this dataset.
+            dataset_results = self.last_benchmark_results[dataset_size]
+
+            # Send the real benchmark data to the visualizer.
+            self.sorting_visualizer.set_benchmark_context(
+                dataset_size=dataset_size,
+                algorithm_name=algorithm_name,
+                results=dataset_results
+            )
+
+        except Exception as error:
+
+            self.visualization_status_label.setText(
+                "The trace was generated, but could not be loaded."
+            )
+
+            QMessageBox.critical(
+                self,
+                "Trace Loading Error",
+                str(error)
+            )
+
+            return
+
+        self.visualization_status_label.setText(
+            "Visualization loaded successfully with actual benchmark results."
+        )
+
+        self.change_page(4)
 
     # =================================================
     # LIVE OUTPUT
@@ -1007,13 +1313,42 @@ class SpeedBench(QMainWindow):
         # Keep the completed results available for online submission
         self.last_benchmark_results = results
 
+        # Enable visualization only for datasets completed in this run.
+        self.visualization_dataset_selector.clear()
+
+        for dataset_size in self.current_datasets:
+
+            if dataset_size == 100000:
+                label = "100K"
+
+            elif dataset_size == 1000000:
+                label = "1M"
+
+            else:
+                label = "10M"
+
+            self.visualization_dataset_selector.addItem(
+                label,
+                dataset_size
+            )
+
+        self.visualization_dataset_selector.setEnabled(True)
+
+        self.generate_visualization_button.setEnabled(True)
+
+        self.visualization_status_label.setText(
+            "Choose an algorithm and dataset, then generate its trace."
+        )
+
         self.upload_results_button.setEnabled(True)
+
         self.upload_results_button.setText(
             "Upload Results to Online Leaderboard"
         )
 
         # Update status
         self.benchmark_status.setText("Completed")
+
         self.benchmark_stage.setText(
             "All selected benchmarks completed successfully."
         )
@@ -1077,6 +1412,7 @@ class SpeedBench(QMainWindow):
     def reset_benchmark_controls(self):
 
         self.benchmark_page_button.setEnabled(True)
+
         self.benchmark_page_button.setText(
             "Start Selected Benchmark"
         )
@@ -1104,6 +1440,7 @@ class SpeedBench(QMainWindow):
 
             if dataset_size >= 1000000:
                 dataset_label = f"{dataset_size // 1000000}M"
+
             else:
                 dataset_label = f"{dataset_size // 1000}K"
 
@@ -1155,6 +1492,7 @@ class SpeedBench(QMainWindow):
             return
 
         self.upload_results_button.setEnabled(False)
+
         self.upload_results_button.setText("Uploading Results...")
 
         QApplication.processEvents()
@@ -1186,6 +1524,7 @@ class SpeedBench(QMainWindow):
         except Exception as error:
 
             self.upload_results_button.setEnabled(True)
+
             self.upload_results_button.setText(
                 "Upload Results to Online Leaderboard"
             )
@@ -1592,6 +1931,7 @@ class SpeedBench(QMainWindow):
 
         # Online leaderboard
         self.online_warning_label.show()
+
         self.leaderboard_status.setText(
             "Connecting to the SpeedBench server..."
         )
@@ -1721,6 +2061,7 @@ class SpeedBench(QMainWindow):
 
             if dataset_size >= 1000000:
                 dataset_label = f"{dataset_size // 1000000}M"
+
             else:
                 dataset_label = f"{dataset_size // 1000}K"
 
@@ -1785,6 +2126,7 @@ class SpeedBench(QMainWindow):
 
             if i == index:
                 button.setObjectName("ActiveNav")
+
             else:
                 button.setObjectName("")
 

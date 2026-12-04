@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -271,6 +272,497 @@ Data generate_dataset(int size, unsigned int seed)
 }
 
 // =====================================================
+// VISUALIZATION TRACE SYSTEM
+// =====================================================
+
+// Trace files use this format:
+//
+// SPEEDBENCH_TRACE_V1<TAB>algorithm<TAB>sample_size
+// active_indexes<TAB>explanation<TAB>values
+//
+// Each operation stores a complete snapshot.
+// This code is only used by --visualize.
+// It is never called by benchmark_sort().
+
+void record_trace(
+    std::ofstream& output,
+    const Data& values,
+    const std::vector<int>& active_indices,
+    const std::string& explanation
+)
+{
+    // Active indexes
+    if (active_indices.empty())
+    {
+        output << "-";
+    }
+    else
+    {
+        for (size_t i = 0; i < active_indices.size(); ++i)
+        {
+            if (i > 0)
+                output << ",";
+
+            output << active_indices[i];
+        }
+    }
+
+    output << "\t";
+
+    // Explanation
+    output << explanation << "\t";
+
+    // Complete array snapshot
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        if (i > 0)
+            output << ",";
+
+        output << values[i];
+    }
+
+    output << "\n";
+}
+
+// =====================================================
+// VISUALIZATION MERGE SORT
+// =====================================================
+
+void trace_merge_sort_recursive(
+    Data& values,
+    Data& temp,
+    int left,
+    int right,
+    std::ofstream& output
+)
+{
+    if (right - left <= 1)
+        return;
+
+    int middle = left + (right - left) / 2;
+
+    trace_merge_sort_recursive(
+        values, temp, left, middle, output
+    );
+
+    trace_merge_sort_recursive(
+        values, temp, middle, right, output
+    );
+
+    int i = left;
+    int j = middle;
+    int k = left;
+
+    while (i < middle && j < right)
+    {
+        record_trace(
+            output,
+            values,
+            { i, j },
+            "Merge Sort: comparing elements."
+        );
+
+        if (values[i] <= values[j])
+            temp[k++] = values[i++];
+        else
+            temp[k++] = values[j++];
+
+        record_trace(
+            output,
+            values,
+            { k - 1 },
+            "Merge Sort: selecting an element for the merged section."
+        );
+    }
+
+    while (i < middle)
+    {
+        temp[k++] = values[i++];
+
+        record_trace(
+            output,
+            values,
+            { k - 1 },
+            "Merge Sort: copying a remaining left-side element."
+        );
+    }
+
+    while (j < right)
+    {
+        temp[k++] = values[j++];
+
+        record_trace(
+            output,
+            values,
+            { k - 1 },
+            "Merge Sort: copying a remaining right-side element."
+        );
+    }
+
+    for (int p = left; p < right; ++p)
+    {
+        values[p] = temp[p];
+
+        record_trace(
+            output,
+            values,
+            { p },
+            "Merge Sort: writing an element back into the array."
+        );
+    }
+}
+
+void trace_merge_sort(
+    Data& values,
+    std::ofstream& output
+)
+{
+    Data temp(values.size());
+
+    trace_merge_sort_recursive(
+        values,
+        temp,
+        0,
+        static_cast<int>(values.size()),
+        output
+    );
+}
+
+// =====================================================
+// VISUALIZATION QUICK SORT
+// =====================================================
+
+void trace_quick_sort(
+    Data& values,
+    int low,
+    int high,
+    std::ofstream& output
+)
+{
+    while (high - low > 1)
+    {
+        int middle = low + (high - low) / 2;
+
+        int pivot = median_of_three(
+            values[low],
+            values[middle],
+            values[high - 1]
+        );
+
+        record_trace(
+            output,
+            values,
+            { low, middle, high - 1 },
+            "Quick Sort: selecting a median-of-three pivot."
+        );
+
+        int less = low;
+        int current = low;
+        int greater = high - 1;
+
+        while (current <= greater)
+        {
+            record_trace(
+                output,
+                values,
+                { current },
+                "Quick Sort: comparing an element with the pivot."
+            );
+
+            if (values[current] < pivot)
+            {
+                std::swap(values[less], values[current]);
+
+                record_trace(
+                    output,
+                    values,
+                    { less, current },
+                    "Quick Sort: moving an element into the lower partition."
+                );
+
+                ++less;
+                ++current;
+            }
+            else if (values[current] > pivot)
+            {
+                std::swap(values[current], values[greater]);
+
+                record_trace(
+                    output,
+                    values,
+                    { current, greater },
+                    "Quick Sort: moving an element into the upper partition."
+                );
+
+                --greater;
+            }
+            else
+            {
+                ++current;
+            }
+        }
+
+        record_trace(
+            output,
+            values,
+            { less, greater },
+            "Quick Sort: partitioning around the pivot is complete."
+        );
+
+        if (less - low < high - (greater + 1))
+        {
+            trace_quick_sort(
+                values, low, less, output
+            );
+
+            low = greater + 1;
+        }
+        else
+        {
+            trace_quick_sort(
+                values, greater + 1, high, output
+            );
+
+            high = less;
+        }
+    }
+}
+
+// =====================================================
+// VISUALIZATION HEAP SORT
+// =====================================================
+
+void trace_sift_down(
+    Data& values,
+    int root,
+    int count,
+    std::ofstream& output
+)
+{
+    while (true)
+    {
+        int largest = root;
+        int left = 2 * root + 1;
+        int right = 2 * root + 2;
+
+        if (left < count)
+        {
+            record_trace(
+                output,
+                values,
+                { root, left },
+                "Heap Sort: comparing a parent with its left child."
+            );
+
+            if (values[left] > values[largest])
+                largest = left;
+        }
+
+        if (right < count)
+        {
+            record_trace(
+                output,
+                values,
+                { root, right },
+                "Heap Sort: comparing a parent with its right child."
+            );
+
+            if (values[right] > values[largest])
+                largest = right;
+        }
+
+        if (largest == root)
+            return;
+
+        std::swap(values[root], values[largest]);
+
+        record_trace(
+            output,
+            values,
+            { root, largest },
+            "Heap Sort: swapping elements to maintain the heap."
+        );
+
+        root = largest;
+    }
+}
+
+void trace_heap_sort(
+    Data& values,
+    std::ofstream& output
+)
+{
+    int count = static_cast<int>(values.size());
+
+    for (int start = count / 2; start > 0; --start)
+    {
+        trace_sift_down(
+            values,
+            start - 1,
+            count,
+            output
+        );
+    }
+
+    for (int end = count; end > 1; --end)
+    {
+        std::swap(values[0], values[end - 1]);
+
+        record_trace(
+            output,
+            values,
+            { 0, end - 1 },
+            "Heap Sort: moving the largest element into its final position."
+        );
+
+        trace_sift_down(
+            values,
+            0,
+            end - 1,
+            output
+        );
+    }
+}
+
+// =====================================================
+// VISUALIZATION STD::SORT
+// =====================================================
+
+void trace_standard_sort(
+    Data& values,
+    std::ofstream& output
+)
+{
+    // std::sort does not expose its internal operations.
+    // We sort a copy using the real C++ standard library,
+    // then progressively display the sorted output.
+
+    Data sorted_values = values;
+
+    std::sort(
+        sorted_values.begin(),
+        sorted_values.end()
+    );
+
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        values[i] = sorted_values[i];
+
+        record_trace(
+            output,
+            values,
+            { static_cast<int>(i) },
+            "std::sort: displaying the sorted output progressively."
+        );
+    }
+}
+
+// =====================================================
+// VISUALIZATION COMMAND
+// =====================================================
+
+bool run_visualization(
+    const std::string& algorithm,
+    int dataset_size,
+    const std::string& output_path
+)
+{
+    const int sample_size = 128;
+
+    if (dataset_size != 100000 &&
+        dataset_size != 1000000 &&
+        dataset_size != 10000000)
+    {
+        std::cerr << "Invalid visualization dataset size.\n";
+        return false;
+    }
+
+    if (algorithm != "merge" &&
+        algorithm != "quick" &&
+        algorithm != "heap" &&
+        algorithm != "std")
+    {
+        std::cerr << "Invalid visualization algorithm.\n";
+        return false;
+    }
+
+    std::cout << "Generating visualization dataset...\n";
+
+    // Generate the same deterministic dataset used by
+    // the normal benchmark.
+    Data original = generate_dataset(
+        dataset_size,
+        12345
+    );
+
+    // Use the first 128 values as a representative sample.
+    Data values(
+        original.begin(),
+        original.begin() + sample_size
+    );
+
+    std::ofstream output(
+        output_path,
+        std::ios::out | std::ios::trunc
+    );
+
+    if (!output.is_open())
+    {
+        std::cerr << "Could not create visualization trace file.\n";
+        return false;
+    }
+
+    output << "SPEEDBENCH_TRACE_V1\t"
+           << algorithm << "\t"
+           << sample_size << "\n";
+
+    std::cout << "Recording " << algorithm << " visualization...\n";
+
+    if (algorithm == "merge")
+    {
+        trace_merge_sort(values, output);
+    }
+    else if (algorithm == "quick")
+    {
+        trace_quick_sort(
+            values,
+            0,
+            static_cast<int>(values.size()),
+            output
+        );
+    }
+    else if (algorithm == "heap")
+    {
+        trace_heap_sort(values, output);
+    }
+    else if (algorithm == "std")
+    {
+        trace_standard_sort(values, output);
+    }
+
+    output.close();
+
+    if (!output)
+    {
+        std::cerr << "Failed to write visualization trace.\n";
+        return false;
+    }
+
+    if (!verify_sorted(values))
+    {
+        std::cerr << "Visualization sorting verification failed.\n";
+        return false;
+    }
+
+    std::cout << "Visualization trace generated successfully!\n";
+    std::cout << "Algorithm: " << algorithm << "\n";
+    std::cout << "Sample size: " << values.size() << "\n";
+    std::cout << "Output: " << output_path << "\n";
+
+    return true;
+}
+
+// =====================================================
 // RUN ONE DATASET
 // =====================================================
 
@@ -410,6 +902,44 @@ int main(int argc, char* argv[])
     // Make output visible immediately when piped to Python.
     std::cout.setf(std::ios::unitbuf);
     std::cerr.setf(std::ios::unitbuf);
+
+    // -------------------------------------------------
+    // SEPARATE VISUALIZATION MODE
+    // -------------------------------------------------
+
+    if (argc >= 2 && std::string(argv[1]) == "--visualize")
+    {
+        if (argc != 5)
+        {
+            std::cerr
+                << "Usage: SpeedBenchEngine.exe "
+                << "--visualize <algorithm> <dataset_size> <output_file>\n";
+
+            return 2;
+        }
+
+        try
+        {
+            int dataset_size = std::stoi(argv[3]);
+
+            bool success = run_visualization(
+                argv[2],
+                dataset_size,
+                argv[4]
+            );
+
+            return success ? 0 : 1;
+        }
+        catch (...)
+        {
+            std::cerr << "Invalid visualization arguments.\n";
+            return 2;
+        }
+    }
+
+    // -------------------------------------------------
+    // NORMAL BENCHMARK MODE
+    // -------------------------------------------------
 
     const int warmup_runs = 1;
     const int repetitions = 5;
