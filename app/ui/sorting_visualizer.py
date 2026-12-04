@@ -1,3 +1,4 @@
+
 import random
 import math
 import struct
@@ -99,36 +100,15 @@ class SortingCanvas(QWidget):
 
 class SortingVisualizer(QWidget):
 
-    COMPLEXITIES = {
-        "Merge Sort": {
-            "average": "O(n log n)",
-            "worst": "O(n log n)",
-        },
-        "Quick Sort": {
-            "average": "O(n log n)",
-            "worst": "O(n²)",
-        },
-        "Heap Sort": {
-            "average": "O(n log n)",
-            "worst": "O(n log n)",
-        },
-        "std::sort": {
-            "average": "O(n log n)",
-            "worst": "O(n log n)",
-        },
-    }
-
     def __init__(self):
         super().__init__()
 
         self.values = []
+        self.current_values = []
         self.operations = []
         self.external_trace_loaded = False
 
         self.current_step = 0
-
-        # Actual benchmark results supplied by the main application.
-        self.benchmark_context = None
 
         # Audio configuration.
         self.audio_enabled = True
@@ -445,105 +425,6 @@ class SortingVisualizer(QWidget):
         main_layout.addWidget(settings_frame)
 
         # -----------------------------------------------------
-        # BENCHMARK PERFORMANCE PANEL
-        # -----------------------------------------------------
-
-        benchmark_frame = QFrame()
-
-        benchmark_frame.setStyleSheet("""
-            QFrame {
-                background-color: #20242D;
-                border-radius: 8px;
-            }
-        """)
-
-        benchmark_layout = QVBoxLayout(benchmark_frame)
-
-        benchmark_layout.setContentsMargins(16, 12, 16, 12)
-        benchmark_layout.setSpacing(7)
-
-        benchmark_heading = QLabel("BENCHMARK PERFORMANCE")
-
-        benchmark_heading.setStyleSheet("""
-            color: #A0A6B5;
-            font-size: 11px;
-            font-weight: bold;
-        """)
-
-        self.benchmark_dataset_label = QLabel(
-            "No benchmark data loaded."
-        )
-
-        self.benchmark_dataset_label.setStyleSheet("""
-            color: white;
-            font-size: 14px;
-            font-weight: bold;
-        """)
-
-        self.benchmark_ranking_label = QLabel(
-            "Complete a benchmark and open a trace to see performance data."
-        )
-
-        self.benchmark_ranking_label.setWordWrap(True)
-
-        self.benchmark_ranking_label.setStyleSheet("""
-            color: #D1D5DE;
-            font-size: 12px;
-        """)
-
-        self.benchmark_selected_label = QLabel(
-            "Selected algorithm: No benchmark data available."
-        )
-
-        self.benchmark_selected_label.setWordWrap(True)
-
-        self.benchmark_selected_label.setStyleSheet("""
-            color: #45B68A;
-            font-size: 13px;
-            font-weight: bold;
-        """)
-
-        self.benchmark_complexity_label = QLabel(
-            "Time complexity: --"
-        )
-
-        self.benchmark_complexity_label.setStyleSheet("""
-            color: #A0A6B5;
-            font-size: 12px;
-        """)
-
-        self.benchmark_trace_label = QLabel(
-            "Visualization trace: No trace loaded."
-        )
-
-        self.benchmark_trace_label.setStyleSheet("""
-            color: #A0A6B5;
-            font-size: 12px;
-        """)
-
-        self.benchmark_note_label = QLabel(
-            "Benchmark times measure the full dataset. "
-            "The visualization displays a representative sample."
-        )
-
-        self.benchmark_note_label.setWordWrap(True)
-
-        self.benchmark_note_label.setStyleSheet("""
-            color: #818999;
-            font-size: 11px;
-        """)
-
-        benchmark_layout.addWidget(benchmark_heading)
-        benchmark_layout.addWidget(self.benchmark_dataset_label)
-        benchmark_layout.addWidget(self.benchmark_ranking_label)
-        benchmark_layout.addWidget(self.benchmark_selected_label)
-        benchmark_layout.addWidget(self.benchmark_complexity_label)
-        benchmark_layout.addWidget(self.benchmark_trace_label)
-        benchmark_layout.addWidget(self.benchmark_note_label)
-
-        main_layout.addWidget(benchmark_frame)
-
-        # -----------------------------------------------------
         # VISUALIZATION CANVAS
         # -----------------------------------------------------
 
@@ -767,188 +648,6 @@ class SortingVisualizer(QWidget):
         )
 
     # ---------------------------------------------------------
-    # BENCHMARK PERFORMANCE DATA
-    # ---------------------------------------------------------
-
-    def set_benchmark_context(
-        self,
-        dataset_size,
-        algorithm_name,
-        results,
-    ):
-
-        """
-        Attach actual benchmark results to the visualizer.
-
-        The results dictionary contains the median execution
-        times produced by the C++ benchmark engine.
-        """
-
-        self.benchmark_context = {
-            "dataset_size": dataset_size,
-            "algorithm_name": algorithm_name,
-            "results": dict(results),
-        }
-
-        self.update_benchmark_panel()
-
-    def update_benchmark_panel(self):
-
-        if self.benchmark_context is None:
-
-            self.benchmark_dataset_label.setText(
-                "No benchmark data loaded."
-            )
-
-            self.benchmark_ranking_label.setText(
-                "Complete a benchmark and open a trace to see performance data."
-            )
-
-            self.benchmark_selected_label.setText(
-                "Selected algorithm: No benchmark data available."
-            )
-
-            self.benchmark_complexity_label.setText(
-                "Time complexity: --"
-            )
-
-            if self.external_trace_loaded:
-
-                self.benchmark_trace_label.setText(
-                    f"Visualization trace: {len(self.values):,} sample values "
-                    f"· {len(self.operations):,} recorded steps."
-                )
-
-            else:
-
-                self.benchmark_trace_label.setText(
-                    "Visualization trace: No C++ trace loaded."
-                )
-
-            return
-
-        dataset_size = self.benchmark_context["dataset_size"]
-
-        algorithm_name = self.benchmark_context["algorithm_name"]
-
-        results = self.benchmark_context["results"]
-
-        self.benchmark_dataset_label.setText(
-            f"Dataset: {dataset_size:,} elements"
-        )
-
-        # Sort actual benchmark results from fastest to slowest.
-        valid_results = []
-
-        for name, execution_time in results.items():
-
-            try:
-                execution_time = float(execution_time)
-            except (TypeError, ValueError):
-                continue
-
-            if not math.isfinite(execution_time) or execution_time <= 0:
-                continue
-
-            valid_results.append((name, execution_time))
-
-        valid_results.sort(key=lambda item: item[1])
-
-        if not valid_results:
-
-            self.benchmark_ranking_label.setText(
-                "No valid benchmark measurements are available."
-            )
-
-            self.benchmark_selected_label.setText(
-                "Selected algorithm: No valid measurement."
-            )
-
-            return
-
-        # Build the performance ranking.
-        ranking_lines = ["Execution time ranking (median):"]
-
-        for position, (name, execution_time) in enumerate(
-            valid_results,
-            start=1,
-        ):
-
-            marker = "  ★" if position == 1 else ""
-
-            selected_marker = (
-                "  ← Selected"
-                if name == algorithm_name
-                else ""
-            )
-
-            ranking_lines.append(
-                f"{position}. {name}: {execution_time:.3f} ms"
-                f"{marker}{selected_marker}"
-            )
-
-        self.benchmark_ranking_label.setText(
-            "\n".join(ranking_lines)
-        )
-
-        # Find the selected algorithm's actual measurement.
-        selected_time = None
-
-        for name, execution_time in valid_results:
-
-            if name == algorithm_name:
-                selected_time = execution_time
-                break
-
-        fastest_name, fastest_time = valid_results[0]
-
-        if selected_time is None:
-
-            self.benchmark_selected_label.setText(
-                f"Selected algorithm: {algorithm_name} "
-                "has no recorded result for this dataset."
-            )
-
-        elif algorithm_name == fastest_name:
-
-            self.benchmark_selected_label.setText(
-                f"{algorithm_name}: FASTEST "
-                f"({selected_time:.3f} ms)"
-            )
-
-        else:
-
-            slowdown = selected_time / fastest_time
-
-            percent_slower = (slowdown - 1) * 100
-
-            self.benchmark_selected_label.setText(
-                f"{algorithm_name}: {selected_time:.3f} ms — "
-                f"{slowdown:.2f}× slower than {fastest_name} "
-                f"({percent_slower:.1f}% longer execution time)"
-            )
-
-        # Display theoretical time complexity.
-        complexity = self.COMPLEXITIES.get(
-            algorithm_name,
-            {
-                "average": "Unknown",
-                "worst": "Unknown",
-            },
-        )
-
-        self.benchmark_complexity_label.setText(
-            f"Time complexity — Average: {complexity['average']} "
-            f"· Worst: {complexity['worst']}"
-        )
-
-        # Display trace information separately from benchmark timing.
-        self.benchmark_trace_label.setText(
-            f"Visualization trace: {len(self.values):,} sample values "
-            f"· {len(self.operations):,} recorded steps."
-        )
-
-    # ---------------------------------------------------------
     # DATASET GENERATION
     # ---------------------------------------------------------
 
@@ -962,10 +661,6 @@ class SortingVisualizer(QWidget):
         self.algorithm_selector.setEnabled(True)
         self.dataset_selector.setEnabled(True)
 
-        # A newly generated standalone dataset is not connected
-        # to the previous C++ benchmark.
-        self.benchmark_context = None
-
         size = int(self.dataset_selector.currentText())
 
         self.values = [
@@ -973,12 +668,12 @@ class SortingVisualizer(QWidget):
             for _ in range(size)
         ]
 
+        self.current_values = self.values.copy()
         self.current_step = 0
 
         self.generate_operations()
 
         self.update_visualization()
-        self.update_benchmark_panel()
 
     # ---------------------------------------------------------
     # C++ TRACE LOADING
@@ -986,7 +681,7 @@ class SortingVisualizer(QWidget):
 
     def load_trace_file(self, trace_path):
 
-        """Load a visualization trace generated by SpeedBenchEngine."""
+        """Load a compact V2 visualization trace from SpeedBenchEngine."""
 
         self.stop_playback()
 
@@ -997,17 +692,17 @@ class SortingVisualizer(QWidget):
                 f"Visualization trace file not found: {trace_path}"
             )
 
-        lines = trace_path.read_text(
-            encoding="utf-8"
-        ).splitlines()
+        lines = trace_path.read_text(encoding="utf-8").splitlines()
 
         if not lines:
             raise ValueError("The visualization trace file is empty.")
 
         header = lines[0].split("\t")
 
-        if len(header) != 3 or header[0] != "SPEEDBENCH_TRACE_V1":
-            raise ValueError("The visualization trace has an unknown format.")
+        if len(header) != 3 or header[0] != "SPEEDBENCH_TRACE_V2":
+            raise ValueError(
+                "The visualization trace must use the SPEEDBENCH_TRACE_V2 format."
+            )
 
         algorithm_key = header[1].strip().lower()
 
@@ -1030,109 +725,121 @@ class SortingVisualizer(QWidget):
                 f"Unknown algorithm in visualization trace: {algorithm_key}"
             )
 
+        if sample_size <= 0:
+            raise ValueError("The visualization trace sample size must be positive.")
+
+        if len(lines) < 2 or not lines[1].startswith("DATA\t"):
+            raise ValueError("The visualization trace is missing its initial DATA record.")
+
+        try:
+            initial_values = [
+                int(value.strip())
+                for value in lines[1].split("\t", 1)[1].split(",")
+                if value.strip()
+            ]
+        except (ValueError, IndexError) as error:
+            raise ValueError("The initial DATA record contains an invalid number.") from error
+
+        if len(initial_values) != sample_size:
+            raise ValueError(
+                f"The DATA record contains {len(initial_values)} values; "
+                f"expected {sample_size}."
+            )
+
         parsed_operations = []
 
-        for line_number, line in enumerate(lines[1:], start=2):
+        for line_number, line in enumerate(lines[2:], start=3):
 
             if not line.strip():
                 continue
 
-            parts = line.split("\t", 2)
+            parts = line.split("\t")
 
-            if len(parts) != 3:
+            if len(parts) != 4:
                 raise ValueError(
-                    f"Invalid trace record on line {line_number}."
+                    f"Invalid compact trace record on line {line_number}."
                 )
 
-            active_text, explanation, values_text = parts
+            event_type = parts[0].strip()
+
+            if event_type not in ("C", "W", "S"):
+                raise ValueError(
+                    f"Unknown event type '{event_type}' on line {line_number}."
+                )
 
             try:
-                active_indices = (
-                    [int(value) for value in active_text.split(",") if value]
-                    if active_text.strip()
-                    else []
-                )
-
-                values = [
-                    int(value)
-                    for value in values_text.split(",")
-                    if value.strip()
-                ]
-
+                index_a = int(parts[1])
+                index_b = int(parts[2])
+                value = int(parts[3])
             except ValueError as error:
                 raise ValueError(
-                    f"Invalid number on trace line {line_number}."
+                    f"Invalid number in trace record on line {line_number}."
                 ) from error
 
-            if len(values) != sample_size:
+            if not 0 <= index_a < sample_size:
                 raise ValueError(
-                    f"Trace line {line_number} contains {len(values)} values; "
-                    f"expected {sample_size}."
+                    f"Invalid first index on trace line {line_number}."
                 )
 
-            if any(
-                index < 0 or index >= sample_size
-                for index in active_indices
-            ):
-                raise ValueError(
-                    f"Trace line {line_number} contains an invalid active index."
-                )
+            if event_type == "C":
+                if index_b != -1 and not 0 <= index_b < sample_size:
+                    raise ValueError(
+                        f"Invalid comparison index on trace line {line_number}."
+                    )
+
+            elif event_type == "W":
+                if index_b != -1:
+                    raise ValueError(
+                        f"Invalid write record on trace line {line_number}."
+                    )
+
+            elif event_type == "S":
+                if not 0 <= index_b < sample_size:
+                    raise ValueError(
+                        f"Invalid swap index on trace line {line_number}."
+                    )
 
             parsed_operations.append({
-                "values": values,
-                "active_indices": active_indices,
-                "sorted_indices": [],
-                "explanation": explanation,
+                "type": event_type,
+                "index_a": index_a,
+                "index_b": index_b,
+                "value": value,
             })
 
         if not parsed_operations:
-            raise ValueError(
-                "The visualization trace does not contain any operations."
-            )
+            raise ValueError("The visualization trace does not contain any operations.")
 
-        self.values = parsed_operations[0]["values"].copy()
+        self.values = initial_values
+        self.current_values = initial_values.copy()
         self.operations = parsed_operations
         self.current_step = 0
         self.external_trace_loaded = True
+        self.trace_algorithm = algorithm_key
 
-        # Update the selectors without triggering the Python sort generators.
-        algorithm_selector_was_blocked = (
-            self.algorithm_selector.blockSignals(True)
-        )
-        dataset_selector_was_blocked = (
-            self.dataset_selector.blockSignals(True)
-        )
+        # Update selectors without triggering the Python sort generators.
+        algorithm_selector_was_blocked = self.algorithm_selector.blockSignals(True)
+        dataset_selector_was_blocked = self.dataset_selector.blockSignals(True)
 
-        self.algorithm_selector.setCurrentText(
-            algorithm_names[algorithm_key]
-        )
+        self.algorithm_selector.setCurrentText(algorithm_names[algorithm_key])
 
         dataset_text = str(sample_size)
-
         if self.dataset_selector.findText(dataset_text) == -1:
             self.dataset_selector.addItem(dataset_text)
-
         self.dataset_selector.setCurrentText(dataset_text)
 
-        self.algorithm_selector.blockSignals(
-            algorithm_selector_was_blocked
-        )
-        self.dataset_selector.blockSignals(
-            dataset_selector_was_blocked
-        )
+        self.algorithm_selector.blockSignals(algorithm_selector_was_blocked)
+        self.dataset_selector.blockSignals(dataset_selector_was_blocked)
 
-        # A loaded C++ trace should not be replaced accidentally by the
-        # standalone Python dataset controls.
+        # A loaded C++ trace must not be replaced by the standalone controls.
         self.generate_button.setEnabled(False)
         self.algorithm_selector.setEnabled(False)
         self.dataset_selector.setEnabled(False)
 
         self.update_visualization()
-        self.update_benchmark_panel()
-
         self.explanation_label.setText(
-            f"Loaded C++ {algorithm_names[algorithm_key]} trace "
-            f"with {sample_size} sample values."
+            f"Loaded C++ {algorithm_names[algorithm_key]} trace: "
+            f"{sample_size} representative values, "
+            f"{len(parsed_operations):,} recorded events."
         )
 
     # ---------------------------------------------------------
@@ -1473,6 +1180,63 @@ class SortingVisualizer(QWidget):
 
             self.stop_playback()
 
+    def _describe_and_apply_trace_event(self, operation):
+
+        """Apply one compact C++ event and return its display information."""
+
+        event_type = operation["type"]
+        index_a = operation["index_a"]
+        index_b = operation["index_b"]
+        value = operation["value"]
+        algorithm = getattr(self, "trace_algorithm", "")
+
+        if event_type == "C":
+
+            active_indices = [index_a]
+            if index_b >= 0:
+                active_indices.append(index_b)
+
+            if algorithm == "quick":
+                explanation = (
+                    f"Quick Sort: comparing index {index_a} "
+                    f"against pivot value {value:,}."
+                )
+            elif algorithm == "heap":
+                explanation = "Heap Sort: comparing elements to maintain the heap."
+            else:
+                explanation = "Merge Sort: comparing elements from the two sorted halves."
+
+        elif event_type == "W":
+
+            self.current_values[index_a] = value
+            active_indices = [index_a]
+
+            if algorithm == "std":
+                explanation = (
+                    "std::sort: displaying the sorted output progressively. "
+                    "The C++ standard library does not expose its internal operations."
+                )
+            else:
+                explanation = (
+                    f"{self.algorithm_selector.currentText()}: "
+                    f"writing {value:,} into array position {index_a}."
+                )
+
+        else:  # Swap
+
+            self.current_values[index_a], self.current_values[index_b] = (
+                self.current_values[index_b],
+                self.current_values[index_a],
+            )
+            active_indices = [index_a, index_b]
+
+            if algorithm == "quick":
+                explanation = "Quick Sort: swapping elements during partitioning."
+            else:
+                explanation = "Heap Sort: swapping elements to maintain the heap or move its maximum."
+
+        return active_indices, explanation
+
     def step_forward(self):
 
         if self.current_step >= len(self.operations):
@@ -1480,20 +1244,36 @@ class SortingVisualizer(QWidget):
 
         operation = self.operations[self.current_step]
 
-        self.current_step += 1
+        if self.external_trace_loaded:
 
-        self.canvas.set_data(
-            operation["values"],
-            operation["active_indices"],
-            operation["sorted_indices"],
-        )
+            active_indices, explanation = self._describe_and_apply_trace_event(operation)
+            self.current_step += 1
 
-        self.explanation_label.setText(
-            operation["explanation"]
-        )
+            self.canvas.set_data(
+                self.current_values,
+                active_indices,
+                [],
+            )
 
-        # Play the pitch associated with the active bar.
-        self.play_sorting_sound(operation)
+            self.explanation_label.setText(explanation)
+
+            self.play_sorting_sound({
+                "values": self.current_values,
+                "active_indices": active_indices,
+            })
+
+        else:
+
+            self.current_step += 1
+
+            self.canvas.set_data(
+                operation["values"],
+                operation["active_indices"],
+                operation["sorted_indices"],
+            )
+
+            self.explanation_label.setText(operation["explanation"])
+            self.play_sorting_sound(operation)
 
         self.update_progress()
 
@@ -1504,13 +1284,33 @@ class SortingVisualizer(QWidget):
 
         self.current_step -= 1
 
-        if self.current_step == 0:
+        if self.external_trace_loaded:
+
+            # Reconstruct from the initial array. This keeps the trace compact
+            # and makes reverse playback deterministic without storing snapshots.
+            self.current_values = self.values.copy()
+            last_display = None
+
+            for operation in self.operations[:self.current_step]:
+                active_indices, explanation = self._describe_and_apply_trace_event(operation)
+                last_display = (active_indices, explanation)
+
+            if last_display is None:
+                self.canvas.set_data(self.current_values)
+                self.explanation_label.setText("Ready to begin sorting.")
+            else:
+                active_indices, explanation = last_display
+                self.canvas.set_data(self.current_values, active_indices, [])
+                self.explanation_label.setText(explanation)
+                self.play_sorting_sound({
+                    "values": self.current_values,
+                    "active_indices": active_indices,
+                })
+
+        elif self.current_step == 0:
 
             self.canvas.set_data(self.values)
-
-            self.explanation_label.setText(
-                "Ready to begin sorting."
-            )
+            self.explanation_label.setText("Ready to begin sorting.")
 
         else:
 
@@ -1522,10 +1322,7 @@ class SortingVisualizer(QWidget):
                 operation["sorted_indices"],
             )
 
-            self.explanation_label.setText(
-                operation["explanation"]
-            )
-
+            self.explanation_label.setText(operation["explanation"])
             self.play_sorting_sound(operation)
 
         self.update_progress()
@@ -1540,6 +1337,9 @@ class SortingVisualizer(QWidget):
 
         self.current_step = 0
 
+        if self.external_trace_loaded:
+            self.current_values = self.values.copy()
+
         # Keep externally loaded C++ operations instead of regenerating them
         # with the Python demonstration algorithms.
         if not self.external_trace_loaded:
@@ -1553,14 +1353,19 @@ class SortingVisualizer(QWidget):
 
     def update_visualization(self):
 
-        self.canvas.set_data(self.values)
+        display_values = (
+            self.current_values
+            if self.external_trace_loaded
+            else self.values
+        )
+
+        self.canvas.set_data(display_values)
 
         self.explanation_label.setText(
             "Ready to begin sorting."
         )
 
         self.update_progress()
-        self.update_benchmark_panel()
 
     def update_progress(self):
 
