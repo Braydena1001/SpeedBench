@@ -126,6 +126,50 @@ class SortingVisualizer(QWidget):
         self.generate_dataset()
 
     # ---------------------------------------------------------
+    # BENCHMARK CONTEXT
+    # ---------------------------------------------------------
+
+    def set_benchmark_context(
+        self,
+        dataset_size,
+        algorithm_name,
+        results,
+    ):
+        """Display actual benchmark results alongside the visualization."""
+
+        self.benchmark_context = {
+            "dataset_size": dataset_size,
+            "algorithm_name": algorithm_name,
+            "results": results.copy(),
+        }
+
+        sorted_results = sorted(
+            results.items(),
+            key=lambda item: float(item[1]),
+        )
+
+        lines = [
+            f"Dataset: {dataset_size:,} elements",
+            f"Selected algorithm: {algorithm_name}",
+            "",
+            "Actual benchmark execution times:",
+        ]
+
+        for rank, (name, milliseconds) in enumerate(
+            sorted_results,
+            start=1,
+        ):
+            marker = "  <-- Selected" if name == algorithm_name else ""
+
+            lines.append(
+                f"{rank}. {name}: {float(milliseconds):.3f} ms{marker}"
+            )
+
+        self.explanation_label.setText(
+            "\n".join(lines)
+        )
+
+    # ---------------------------------------------------------
     # AUDIO SYSTEM
     # ---------------------------------------------------------
 
