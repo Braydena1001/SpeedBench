@@ -325,7 +325,7 @@ class SpeedBench(QMainWindow):
 
         sidebar_layout.addStretch()
 
-        version = QLabel("SpeedBench v0.6.0")
+        version = QLabel("SpeedBench v0.1.0")
         version.setObjectName("Muted")
 
         version.setAlignment(

@@ -8,7 +8,6 @@ from PyInstaller.utils.hooks import collect_all
 # PROJECT PATHS
 # =================================================
 
-# SPECPATH points to the packaging directory.
 PROJECT_FOLDER = Path(SPECPATH).resolve().parent
 
 MAIN_SCRIPT = PROJECT_FOLDER / "app" / "main.py"
@@ -37,9 +36,22 @@ if not ENGINE_EXECUTABLE.exists():
 # COLLECT MATPLOTLIB DEPENDENCIES
 # =================================================
 
-matplotlib_datas, matplotlib_binaries, matplotlib_hiddenimports = (
-    collect_all("matplotlib")
-)
+(
+    matplotlib_datas,
+    matplotlib_binaries,
+    matplotlib_hiddenimports,
+) = collect_all("matplotlib")
+
+
+# =================================================
+# COLLECT WINDOWS KEYRING DEPENDENCIES
+# =================================================
+
+(
+    keyring_datas,
+    keyring_binaries,
+    keyring_hiddenimports,
+) = collect_all("keyring")
 
 
 # =================================================
@@ -55,17 +67,29 @@ a = Analysis(
 
     binaries=[
         *matplotlib_binaries,
+        *keyring_binaries,
         (
             str(ENGINE_EXECUTABLE),
             "engine/build/Release"
-        )
+        ),
     ],
 
-    datas=matplotlib_datas,
+    datas=[
+        *matplotlib_datas,
+        *keyring_datas,
+    ],
 
     hiddenimports=[
         *matplotlib_hiddenimports,
+        *keyring_hiddenimports,
+
         "matplotlib.backends.backend_qtagg",
+
+        # Qt Multimedia audio support
+        "PySide6.QtMultimedia",
+
+        # Windows Credential Manager
+        "keyring.backends.Windows",
     ],
 
     hookspath=[],
