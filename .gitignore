@@ -1,37 +1,9 @@
-
-# Python
+**/bin/
+**/obj/
 .venv/
-venv/
 __pycache__/
-*.py[cod]
-.pytest_cache/
-
-# IDE
-.vscode/
-.idea/
-
-# C++ build files
-engine/build/
-build/
 dist/
-
-# Allow the SpeedBench PyInstaller configuration
-!packaging/
-packaging/*.spec
-!packaging/speedbench.spec
-
-# Local databases and data
-data/
-*.db
-*.sqlite
-*.sqlite3
-
-# Environment variables and secrets
-.env
-.env.*
-!.env.example
-
-# Temporary files
-*.log
-.DS_Store
-Thumbs.db
+build/
+engine/build/
+.vscode/
+data/*.db
