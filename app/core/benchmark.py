@@ -9,6 +9,8 @@ class BenchmarkRunner(QObject):
     output_received = Signal(str)
     visualization_output_received = Signal(str)
     visualization_finished = Signal(bool, str)
+    stress_output_received = Signal(str)
+    stress_finished = Signal(bool, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -39,6 +41,22 @@ class BenchmarkRunner(QObject):
 
         self.visualization_process.finished.connect(
             self.visualization_process_finished
+        )
+
+        # Separate CPU stress-test process
+        self.stress_process = QProcess(self)
+        self.stress_output = ""
+
+        self.stress_process.readyReadStandardOutput.connect(
+            self.read_stress_output
+        )
+
+        self.stress_process.readyReadStandardError.connect(
+            self.read_stress_error
+        )
+
+        self.stress_process.finished.connect(
+            self.stress_process_finished
         )
 
     def get_executable_path(self):
@@ -93,6 +111,16 @@ class BenchmarkRunner(QObject):
                 "The benchmark process is already running."
             )
 
+        if self.is_stress_running():
+            raise RuntimeError(
+                "Cannot benchmark while a CPU stress test is running."
+            )
+
+        if self.is_visualization_running():
+            raise RuntimeError(
+                "Cannot benchmark while a visualization is running."
+            )
+
         if not isinstance(thread_count, int) or not 1 <= thread_count <= 512:
             raise ValueError(
                 "Thread count must be an integer between 1 and 512."
@@ -132,6 +160,101 @@ class BenchmarkRunner(QObject):
         )
 
     # -----------------------------------------
+    # CPU STRESS TEST
+    # -----------------------------------------
+
+    def read_stress_output(self):
+
+        data = bytes(
+            self.stress_process.readAllStandardOutput()
+        )
+
+        text = data.decode(errors="replace")
+
+        self.stress_output += text
+        self.stress_output_received.emit(text)
+
+    def read_stress_error(self):
+
+        data = bytes(
+            self.stress_process.readAllStandardError()
+        )
+
+        text = data.decode(errors="replace")
+
+        self.stress_output += text
+        self.stress_output_received.emit(text)
+
+    def start_stress_test(self, duration_seconds, thread_count):
+
+        if self.is_running():
+            raise RuntimeError(
+                "Cannot start a CPU stress test while benchmarking."
+            )
+
+        if self.is_visualization_running():
+            raise RuntimeError(
+                "Cannot start a CPU stress test while a visualization is running."
+            )
+
+        if self.is_stress_running():
+            raise RuntimeError(
+                "A CPU stress test is already running."
+            )
+
+        if (
+            not isinstance(duration_seconds, int)
+            or not 1 <= duration_seconds <= 300
+        ):
+            raise ValueError(
+                "Stress-test duration must be between 1 and 300 seconds."
+            )
+
+        if not isinstance(thread_count, int) or not 1 <= thread_count <= 512:
+            raise ValueError(
+                "Thread count must be an integer between 1 and 512."
+            )
+
+        executable = self.get_executable_path()
+        self.stress_output = ""
+        self.stress_process.setProgram(str(executable))
+        self.stress_process.setArguments([
+            "--stress",
+            str(duration_seconds),
+            str(thread_count)
+        ])
+        self.stress_process.start()
+
+        if not self.stress_process.waitForStarted(5000):
+            raise RuntimeError(
+                "Could not start the CPU stress test."
+            )
+
+    def stop_stress_test(self):
+
+        if self.is_stress_running():
+            self.stress_process.kill()
+
+    def is_stress_running(self):
+
+        return (
+            self.stress_process.state()
+            != QProcess.ProcessState.NotRunning
+        )
+
+    def stress_process_finished(self, exit_code, exit_status):
+
+        self.read_stress_output()
+        self.read_stress_error()
+
+        success = (
+            exit_code == 0
+            and exit_status == QProcess.ExitStatus.NormalExit
+        )
+
+        self.stress_finished.emit(success, exit_code)
+
+    # -----------------------------------------
     # VISUALIZATION PROCESS
     # -----------------------------------------
 
@@ -164,9 +287,9 @@ class BenchmarkRunner(QObject):
         output_path
     ):
 
-        if self.is_running():
+        if self.is_running() or self.is_stress_running():
             raise RuntimeError(
-                "Cannot generate a visualization while benchmarking."
+                "Cannot generate a visualization while another CPU task is running."
             )
 
         if (

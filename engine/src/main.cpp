@@ -1262,6 +1262,71 @@ bool run_dataset_benchmark(
     return success;
 }
 
+int run_cpu_stress_test(int duration_seconds, int thread_count)
+{
+    const auto started = Clock::now();
+    const auto deadline = started + std::chrono::seconds(duration_seconds);
+    std::vector<uint64_t> checksums(thread_count, 0);
+    std::vector<std::thread> workers;
+    workers.reserve(thread_count);
+
+    try
+    {
+        for (int worker = 0; worker < thread_count; ++worker)
+        {
+            workers.emplace_back([&, worker]()
+            {
+                uint64_t state =
+                    0x9E3779B97F4A7C15ULL
+                    ^ static_cast<uint64_t>(worker + 1);
+
+                while (Clock::now() < deadline)
+                {
+                    for (int operation = 0; operation < 64; ++operation)
+                    {
+                        state ^= state >> 12;
+                        state ^= state << 25;
+                        state ^= state >> 27;
+                        state *= 0x2545F4914F6CDD1DULL;
+                    }
+                }
+
+                checksums[worker] = state;
+            });
+        }
+    }
+    catch (...)
+    {
+        for (std::thread& worker : workers)
+            worker.join();
+
+        throw;
+    }
+
+    for (int elapsed = 1; elapsed <= duration_seconds; ++elapsed)
+    {
+        std::this_thread::sleep_until(
+            started + std::chrono::seconds(elapsed)
+        );
+
+        std::cout << "STRESS_PROGRESS " << elapsed << "\n";
+    }
+
+    for (std::thread& worker : workers)
+        worker.join();
+
+    uint64_t checksum = 0;
+
+    for (uint64_t worker_checksum : checksums)
+        checksum ^= worker_checksum;
+
+    std::cout << "STRESS_COMPLETE "
+              << duration_seconds << " "
+              << checksum << "\n";
+
+    return 0;
+}
+
 // =====================================================
 // MAIN
 // =====================================================
@@ -1303,6 +1368,58 @@ int main(int argc, char* argv[])
         {
             std::cerr << "Invalid visualization arguments.\n";
             return 2;
+        }
+    }
+
+    // -------------------------------------------------
+    // CPU STRESS TEST MODE
+    // -------------------------------------------------
+
+    if (argc >= 2 && std::string(argv[1]) == "--stress")
+    {
+        if (argc != 4)
+        {
+            std::cerr
+                << "Usage: SpeedBenchEngine.exe "
+                << "--stress <duration_seconds> <thread_count>\n";
+
+            return 2;
+        }
+
+        try
+        {
+            const int duration_seconds = std::stoi(argv[2]);
+            const int thread_count = std::stoi(argv[3]);
+
+            if (duration_seconds < 1 || duration_seconds > 300)
+            {
+                std::cerr
+                    << "Stress-test duration must be between "
+                    << "1 and 300 seconds.\n";
+
+                return 2;
+            }
+
+            if (thread_count < 1 || thread_count > 512)
+            {
+                std::cerr
+                    << "Thread count must be between 1 and 512.\n";
+
+                return 2;
+            }
+
+            return run_cpu_stress_test(
+                duration_seconds,
+                thread_count
+            );
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr
+                << "CPU stress test failed: "
+                << error.what() << "\n";
+
+            return 1;
         }
     }
 

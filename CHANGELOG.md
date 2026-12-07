@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A bounded CPU stress test with selectable duration and thread count, progress
+  reporting, and a Stop control.
+
 ## v0.2.0
 
 ### Added

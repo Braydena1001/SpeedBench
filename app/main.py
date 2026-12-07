@@ -62,6 +62,9 @@ class SpeedBench(QMainWindow):
         self.last_benchmark_thread_count = None
         self.current_thread_count = 1
         self.visualization_trace_path = None
+        self.stress_duration_seconds = 60
+        self.stress_stop_requested = False
+        self.stress_output_buffer = ""
 
         # Remember which benchmark the visualization trace belongs to.
         self.pending_visualization_algorithm = None
@@ -77,6 +80,14 @@ class SpeedBench(QMainWindow):
 
         self.benchmark_runner.visualization_finished.connect(
             self.handle_visualization_finished
+        )
+
+        self.benchmark_runner.stress_output_received.connect(
+            self.handle_stress_output
+        )
+
+        self.benchmark_runner.stress_finished.connect(
+            self.handle_stress_finished
         )
 
         self.dataset_sizes = [
@@ -202,6 +213,23 @@ class SpeedBench(QMainWindow):
                 color: #9299A8;
             }
 
+            QPushButton#StopButton {
+                background-color: #8B2F38;
+                color: white;
+                font-weight: bold;
+                padding: 14px;
+                text-align: center;
+            }
+
+            QPushButton#StopButton:hover {
+                background-color: #A83A45;
+            }
+
+            QPushButton#StopButton:disabled {
+                background-color: #343A48;
+                color: #9299A8;
+            }
+
             QFrame#Panel {
                 background-color: #191C23;
                 border: 1px solid #292D36;
@@ -302,10 +330,11 @@ class SpeedBench(QMainWindow):
         navigation = [
             ("Dashboard", 0),
             ("Benchmark", 1),
-            ("Leaderboards", 2),
-            ("History", 3),
-            ("Visualizer", 4),
-            ("Settings", 5),
+            ("CPU Stress Test", 2),
+            ("Leaderboards", 3),
+            ("History", 4),
+            ("Visualizer", 5),
+            ("Settings", 6),
         ]
 
         self.nav_buttons = []
@@ -340,6 +369,7 @@ class SpeedBench(QMainWindow):
         # Pages
         self.pages.addWidget(self.create_dashboard())
         self.pages.addWidget(self.create_benchmark_page())
+        self.pages.addWidget(self.create_stress_test_page())
         self.pages.addWidget(self.create_leaderboards_page())
         self.pages.addWidget(self.create_history_page())
 
@@ -919,8 +949,265 @@ class SpeedBench(QMainWindow):
         return scroll_area
 
     # =================================================
+    # CPU STRESS TEST PAGE
+    # =================================================
+
+    def create_stress_test_page(self):
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("CPU Stress Test")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "Apply a sustained CPU workload for a limited time."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        warning = QLabel(
+            "This test places a sustained load on the selected CPU threads. "
+            "Use it only with adequate cooling, stay nearby, and stop if "
+            "temperatures become high, fans behave abnormally, or the system "
+            "becomes unstable. SpeedBench does not monitor CPU temperature. "
+            "Runs are limited to 5 minutes."
+        )
+        warning.setWordWrap(True)
+        warning.setStyleSheet(
+            "color: #F1B95B; font-weight: bold;"
+        )
+
+        warning_panel = QFrame()
+        warning_panel.setObjectName("Panel")
+        warning_layout = QVBoxLayout(warning_panel)
+        warning_layout.setContentsMargins(22, 18, 22, 18)
+        warning_layout.addWidget(warning)
+
+        layout.addWidget(warning_panel)
+
+        config_panel = QFrame()
+        config_panel.setObjectName("Panel")
+        config_layout = QVBoxLayout(config_panel)
+        config_layout.setContentsMargins(22, 20, 22, 20)
+        config_layout.setSpacing(14)
+
+        config_heading = QLabel("STRESS TEST CONFIGURATION")
+        config_heading.setObjectName("Muted")
+        config_layout.addWidget(config_heading)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Duration:"))
+
+        self.stress_duration_selector = QSpinBox()
+        self.stress_duration_selector.setRange(1, 300)
+        self.stress_duration_selector.setValue(
+            self.stress_duration_seconds
+        )
+        self.stress_duration_selector.setSuffix(" seconds")
+        controls.addWidget(self.stress_duration_selector)
+        controls.addSpacing(20)
+        controls.addWidget(QLabel("CPU threads:"))
+
+        self.stress_thread_selector = QComboBox()
+        logical_threads = max(
+            1,
+            min(512, int(self.system_info.get("logical_threads") or 1))
+        )
+
+        for thread_count in range(1, logical_threads + 1):
+            self.stress_thread_selector.addItem(
+                self.get_thread_option_label(thread_count),
+                thread_count
+            )
+
+        controls.addWidget(self.stress_thread_selector)
+        controls.addStretch()
+        config_layout.addLayout(controls)
+        layout.addWidget(config_panel)
+
+        status_panel = QFrame()
+        status_panel.setObjectName("Panel")
+        status_layout = QVBoxLayout(status_panel)
+        status_layout.setContentsMargins(22, 20, 22, 20)
+        status_layout.setSpacing(12)
+
+        status_heading = QLabel("TEST STATUS")
+        status_heading.setObjectName("Muted")
+
+        self.stress_status_label = QLabel("Ready")
+        self.stress_status_label.setStyleSheet(
+            "font-size: 19px; font-weight: bold;"
+        )
+
+        self.stress_progress = QProgressBar()
+        self.stress_progress.setRange(0, self.stress_duration_seconds)
+        self.stress_progress.setValue(0)
+        self.stress_progress.setFormat("%v / %m sec")
+
+        self.stress_duration_selector.valueChanged.connect(
+            self.stress_progress.setMaximum
+        )
+
+        status_layout.addWidget(status_heading)
+        status_layout.addWidget(self.stress_status_label)
+        status_layout.addWidget(self.stress_progress)
+        layout.addWidget(status_panel)
+
+        buttons = QHBoxLayout()
+
+        self.stress_start_button = QPushButton("Start CPU Stress Test")
+        self.stress_start_button.setObjectName("RunButton")
+        self.stress_start_button.clicked.connect(
+            self.start_stress_test
+        )
+
+        self.stress_stop_button = QPushButton("Stop Stress Test")
+        self.stress_stop_button.setObjectName("StopButton")
+        self.stress_stop_button.setEnabled(False)
+        self.stress_stop_button.clicked.connect(
+            self.stop_stress_test
+        )
+
+        buttons.addWidget(self.stress_start_button)
+        buttons.addWidget(self.stress_stop_button)
+        layout.addLayout(buttons)
+        layout.addStretch()
+
+        return page
+
+    # =================================================
     # BENCHMARK START
     # =================================================
+
+    def start_stress_test(self):
+
+        if self.benchmark_runner.is_running():
+            QMessageBox.warning(
+                self,
+                "Benchmark Running",
+                "Wait for the current benchmark to finish before starting "
+                "a CPU stress test."
+            )
+            return
+
+        if self.benchmark_runner.is_visualization_running():
+            QMessageBox.warning(
+                self,
+                "Visualization Running",
+                "Wait for the current visualization to finish before "
+                "starting a CPU stress test."
+            )
+            return
+
+        self.stress_duration_seconds = (
+            self.stress_duration_selector.value()
+        )
+        thread_count = int(
+            self.stress_thread_selector.currentData()
+        )
+        self.stress_stop_requested = False
+        self.stress_output_buffer = ""
+        self.stress_progress.setRange(
+            0,
+            self.stress_duration_seconds
+        )
+        self.stress_progress.setValue(0)
+        self.stress_status_label.setText("Starting...")
+        self.stress_duration_selector.setEnabled(False)
+        self.stress_thread_selector.setEnabled(False)
+        self.stress_start_button.setEnabled(False)
+        self.stress_start_button.setText("Stress Test Running...")
+        self.stress_stop_button.setEnabled(True)
+
+        try:
+            self.benchmark_runner.start_stress_test(
+                self.stress_duration_seconds,
+                thread_count
+            )
+        except Exception as error:
+            self.reset_stress_controls()
+            self.stress_status_label.setText("Failed to start")
+            QMessageBox.critical(
+                self,
+                "CPU Stress Test Error",
+                str(error)
+            )
+
+    def stop_stress_test(self):
+
+        if not self.benchmark_runner.is_stress_running():
+            return
+
+        self.stress_stop_requested = True
+        self.stress_status_label.setText("Stopping...")
+        self.stress_stop_button.setEnabled(False)
+        self.benchmark_runner.stop_stress_test()
+
+    def handle_stress_output(self, text):
+
+        self.stress_output_buffer += text
+        lines = self.stress_output_buffer.splitlines(keepends=True)
+        self.stress_output_buffer = ""
+
+        for line in lines:
+            if not line.endswith(("\n", "\r")):
+                self.stress_output_buffer = line
+                continue
+
+            parts = line.strip().split()
+
+            if len(parts) != 2 or parts[0] != "STRESS_PROGRESS":
+                continue
+
+            try:
+                elapsed = int(parts[1])
+            except ValueError:
+                continue
+
+            self.stress_progress.setValue(elapsed)
+            self.stress_status_label.setText(
+                f"Running — {elapsed} / "
+                f"{self.stress_duration_seconds} seconds"
+            )
+
+    def handle_stress_finished(self, success, exit_code):
+
+        was_stopped = self.stress_stop_requested
+        self.reset_stress_controls()
+
+        if was_stopped:
+            self.stress_status_label.setText("Stopped")
+            return
+
+        if success:
+            self.stress_progress.setValue(
+                self.stress_duration_seconds
+            )
+            self.stress_status_label.setText(
+                f"Completed — {self.stress_duration_seconds} seconds"
+            )
+            return
+
+        self.stress_status_label.setText("Failed")
+        QMessageBox.critical(
+            self,
+            "CPU Stress Test Failed",
+            f"The stress-test engine exited with code {exit_code}."
+        )
+
+    def reset_stress_controls(self):
+
+        self.stress_duration_selector.setEnabled(True)
+        self.stress_thread_selector.setEnabled(True)
+        self.stress_start_button.setEnabled(True)
+        self.stress_start_button.setText("Start CPU Stress Test")
+        self.stress_stop_button.setEnabled(False)
 
     def run_all_benchmarks(self):
 
@@ -949,6 +1236,14 @@ class SpeedBench(QMainWindow):
     def start_benchmark(self, dataset_sizes):
 
         if self.benchmark_runner.is_running():
+            return
+
+        if self.benchmark_runner.is_stress_running():
+            QMessageBox.warning(
+                self,
+                "CPU Stress Test Running",
+                "Stop the CPU stress test before starting a benchmark."
+            )
             return
 
         if self.benchmark_runner.is_visualization_running():
@@ -1036,6 +1331,14 @@ class SpeedBench(QMainWindow):
     # =================================================
 
     def generate_selected_visualization(self):
+
+        if self.benchmark_runner.is_stress_running():
+            QMessageBox.warning(
+                self,
+                "CPU Stress Test Running",
+                "Stop the CPU stress test before generating a visualization."
+            )
+            return
 
         if not self.last_benchmark_results:
             QMessageBox.warning(
@@ -2244,11 +2547,20 @@ class SpeedBench(QMainWindow):
         if index == 0:
             self.refresh_performance_chart()
 
-        if index == 2:
+        if index == 3:
             self.refresh_leaderboard()
 
-        if index == 3:
+        if index == 4:
             self.refresh_history()
+
+    def closeEvent(self, event):
+
+        if self.benchmark_runner.is_stress_running():
+            self.stress_stop_requested = True
+            self.benchmark_runner.stop_stress_test()
+            self.benchmark_runner.stress_process.waitForFinished(5000)
+
+        event.accept()
 
     # =================================================
     # FORMATTING
