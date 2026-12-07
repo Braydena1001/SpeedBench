@@ -11,6 +11,9 @@ add_executable(SpeedBenchEngine
     src/main.cpp
 )
 
+find_package(Threads REQUIRED)
+target_link_libraries(SpeedBenchEngine PRIVATE Threads::Threads)
+
 if(MSVC)
     target_compile_options(SpeedBenchEngine PRIVATE /O2)
 else()

@@ -142,7 +142,8 @@ class SpeedBenchAPI:
         self,
         hardware,
         results,
-        benchmark_version="0.1.0"
+        benchmark_version="0.1.0",
+        execution_mode="Single-threaded"
     ):
 
         measurements = []
@@ -163,7 +164,7 @@ class SpeedBenchAPI:
             "logical_threads": hardware["logical_threads"],
             "total_ram_gb": hardware["total_ram"],
             "benchmark_version": benchmark_version,
-            "execution_mode": "Single-threaded",
+            "execution_mode": execution_mode,
             "measurements": measurements
         }
 
@@ -192,7 +193,8 @@ class SpeedBenchAPI:
         self,
         algorithm,
         dataset_size,
-        benchmark_version="0.1.0"
+        benchmark_version="0.1.0",
+        execution_mode="Single-threaded"
     ):
 
         try:
@@ -201,7 +203,8 @@ class SpeedBenchAPI:
                 params={
                     "algorithm": algorithm,
                     "dataset_size": dataset_size,
-                    "benchmark_version": benchmark_version
+                    "benchmark_version": benchmark_version,
+                    "execution_mode": execution_mode
                 },
                 timeout=self.timeout
             )

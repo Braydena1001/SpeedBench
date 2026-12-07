@@ -86,11 +86,16 @@ class BenchmarkRunner(QObject):
         self.output += text
         self.output_received.emit(text)
 
-    def start(self, dataset_sizes=None):
+    def start(self, dataset_sizes=None, thread_count=1):
 
         if self.is_running():
             raise RuntimeError(
                 "The benchmark process is already running."
+            )
+
+        if not isinstance(thread_count, int) or not 1 <= thread_count <= 512:
+            raise ValueError(
+                "Thread count must be an integer between 1 and 512."
             )
 
         executable = self.get_executable_path()
@@ -107,7 +112,9 @@ class BenchmarkRunner(QObject):
         self.process.setProgram(str(executable))
 
         self.process.setArguments([
-            str(size) for size in dataset_sizes
+            "--threads",
+            str(thread_count),
+            *[str(size) for size in dataset_sizes]
         ])
 
         self.process.start()

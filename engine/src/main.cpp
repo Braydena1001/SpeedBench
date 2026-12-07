@@ -7,6 +7,8 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
@@ -451,7 +453,7 @@ void analysis_quick_sort(
 // Used by timed benchmark.
 // =====================================================
 
-void sift_down(Data& values, int root, int count)
+void sift_down(Data& values, int offset, int root, int count)
 {
     while (true)
     {
@@ -459,33 +461,55 @@ void sift_down(Data& values, int root, int count)
         int left = 2 * root + 1;
         int right = 2 * root + 2;
 
-        if (left < count && values[left] > values[largest])
+        if (
+            left < count
+            && values[offset + left] > values[offset + largest]
+        )
             largest = left;
 
-        if (right < count && values[right] > values[largest])
+        if (
+            right < count
+            && values[offset + right] > values[offset + largest]
+        )
             largest = right;
 
         if (largest == root)
             return;
 
-        std::swap(values[root], values[largest]);
+        std::swap(
+            values[offset + root],
+            values[offset + largest]
+        );
 
         root = largest;
     }
 }
 
-void heap_sort(Data& values)
+void heap_sort_range(
+    Data& values,
+    int left,
+    int right
+)
 {
-    int count = static_cast<int>(values.size());
+    int count = right - left;
 
     for (int start = count / 2; start > 0; --start)
-        sift_down(values, start - 1, count);
+        sift_down(values, left, start - 1, count);
 
     for (int end = count; end > 1; --end)
     {
-        std::swap(values[0], values[end - 1]);
-        sift_down(values, 0, end - 1);
+        std::swap(values[left], values[left + end - 1]);
+        sift_down(values, left, 0, end - 1);
     }
+}
+
+void heap_sort(Data& values)
+{
+    heap_sort_range(
+        values,
+        0,
+        static_cast<int>(values.size())
+    );
 }
 
 // =====================================================
@@ -609,6 +633,111 @@ bool verify_sorted(const Data& values)
     return std::is_sorted(values.begin(), values.end());
 }
 
+template <typename SortFunction>
+void sort_with_threads(
+    Data& values,
+    Data& temp,
+    int thread_count,
+    SortFunction sort_function
+)
+{
+    if (thread_count <= 1 || values.size() < 2)
+    {
+        sort_function(
+            values,
+            temp,
+            0,
+            static_cast<int>(values.size())
+        );
+        return;
+    }
+
+    const int worker_count = std::min(
+        thread_count,
+        static_cast<int>(values.size())
+    );
+
+    std::vector<std::pair<int, int>> ranges;
+    std::vector<std::thread> workers;
+    ranges.reserve(worker_count);
+    workers.reserve(worker_count);
+
+    for (int worker = 0; worker < worker_count; ++worker)
+    {
+        const int left = static_cast<int>(
+            values.size() * worker / worker_count
+        );
+        const int right = static_cast<int>(
+            values.size() * (worker + 1) / worker_count
+        );
+
+        ranges.emplace_back(left, right);
+    }
+
+    try
+    {
+        for (const auto& range : ranges)
+        {
+            workers.emplace_back(
+                [&values, &temp, &sort_function, range]()
+                {
+                    sort_function(
+                        values,
+                        temp,
+                        range.first,
+                        range.second
+                    );
+                }
+            );
+        }
+    }
+    catch (...)
+    {
+        for (std::thread& worker : workers)
+            worker.join();
+
+        throw;
+    }
+
+    for (std::thread& worker : workers)
+        worker.join();
+
+    std::vector<int> run_ends;
+    run_ends.reserve(ranges.size());
+
+    for (const auto& range : ranges)
+        run_ends.push_back(range.second);
+
+    while (run_ends.size() > 1)
+    {
+        std::vector<int> merged_run_ends;
+        merged_run_ends.reserve((run_ends.size() + 1) / 2);
+
+        for (size_t run = 0; run < run_ends.size(); run += 2)
+        {
+            if (run + 1 == run_ends.size())
+            {
+                merged_run_ends.push_back(run_ends[run]);
+                continue;
+            }
+
+            const int left = run == 0 ? 0 : run_ends[run - 1];
+            const int middle = run_ends[run];
+            const int right = run_ends[run + 1];
+
+            std::inplace_merge(
+                values.begin() + left,
+                values.begin() + middle,
+                values.begin() + right
+            );
+
+            merged_run_ends.push_back(right);
+        }
+
+        run_ends = std::move(merged_run_ends);
+    }
+}
+
 // =====================================================
 // MEDIAN
 // =====================================================
@@ -629,6 +758,7 @@ double benchmark_sort(
     const Data& original,
     int warmup_runs,
     int repetitions,
+    int thread_count,
     SortFunction sort_function
 )
 {
@@ -637,7 +767,12 @@ double benchmark_sort(
         Data values = original;
         Data temp(values.size());
 
-        sort_function(values, temp);
+        sort_with_threads(
+            values,
+            temp,
+            thread_count,
+            sort_function
+        );
 
         if (!verify_sorted(values))
         {
@@ -655,7 +790,12 @@ double benchmark_sort(
 
         auto start = Clock::now();
 
-        sort_function(values, temp);
+        sort_with_threads(
+            values,
+            temp,
+            thread_count,
+            sort_function
+        );
 
         auto end = Clock::now();
 
@@ -966,7 +1106,8 @@ bool run_analysis(
 bool run_dataset_benchmark(
     int dataset_size,
     int warmup_runs,
-    int repetitions
+    int repetitions,
+    int thread_count
 )
 {
     std::cout << "\n";
@@ -995,13 +1136,14 @@ bool run_dataset_benchmark(
         original,
         warmup_runs,
         repetitions,
-        [](Data& values, Data& temp)
+        thread_count,
+        [](Data& values, Data& temp, int left, int right)
         {
             merge_sort(
                 values,
                 temp,
-                0,
-                static_cast<int>(values.size())
+                left,
+                right
             );
         }
     );
@@ -1019,12 +1161,13 @@ bool run_dataset_benchmark(
         original,
         warmup_runs,
         repetitions,
-        [](Data& values, Data&)
+        thread_count,
+        [](Data& values, Data&, int left, int right)
         {
             quick_sort(
                 values,
-                0,
-                static_cast<int>(values.size())
+                left,
+                right
             );
         }
     );
@@ -1042,9 +1185,10 @@ bool run_dataset_benchmark(
         original,
         warmup_runs,
         repetitions,
-        [](Data& values, Data&)
+        thread_count,
+        [](Data& values, Data&, int left, int right)
         {
-            heap_sort(values);
+            heap_sort_range(values, left, right);
         }
     );
 
@@ -1061,9 +1205,13 @@ bool run_dataset_benchmark(
         original,
         warmup_runs,
         repetitions,
-        [](Data& values, Data&)
+        thread_count,
+        [](Data& values, Data&, int left, int right)
         {
-            standard_sort(values);
+            std::sort(
+                values.begin() + left,
+                values.begin() + right
+            );
         }
     );
 
@@ -1164,6 +1312,7 @@ int main(int argc, char* argv[])
 
     const int warmup_runs = 1;
     const int repetitions = 5;
+    int thread_count = 1;
 
     std::vector<int> dataset_sizes;
 
@@ -1173,48 +1322,78 @@ int main(int argc, char* argv[])
         10000000
     };
 
-    // No arguments means run all datasets.
-    if (argc == 1)
+    // No dataset arguments means run all datasets.
+    bool has_dataset_argument = false;
+
+    for (int i = 1; i < argc; ++i)
     {
-        dataset_sizes = available_sizes;
-    }
-    else
-    {
-        for (int i = 1; i < argc; ++i)
+        const std::string argument = argv[i];
+
+        if (argument == "--threads")
         {
+            if (i + 1 >= argc)
+            {
+                std::cerr << "Missing thread count after --threads.\n";
+                return 2;
+            }
+
             try
             {
-                int requested_size = std::stoi(argv[i]);
+                thread_count = std::stoi(argv[++i]);
 
-                if (std::find(
-                    available_sizes.begin(),
-                    available_sizes.end(),
-                    requested_size
-                ) == available_sizes.end())
+                if (thread_count < 1 || thread_count > 512)
                 {
                     std::cerr
-                        << "Invalid dataset size: "
-                        << argv[i] << "\n";
-
+                        << "Thread count must be between 1 and 512.\n";
                     return 2;
-                }
-
-                if (std::find(
-                    dataset_sizes.begin(),
-                    dataset_sizes.end(),
-                    requested_size
-                ) == dataset_sizes.end())
-                {
-                    dataset_sizes.push_back(requested_size);
                 }
             }
             catch (...)
             {
-                std::cerr << "Invalid dataset argument.\n";
+                std::cerr << "Invalid thread count.\n";
                 return 2;
             }
+
+            continue;
+        }
+
+        has_dataset_argument = true;
+
+        try
+        {
+            int requested_size = std::stoi(argument);
+
+            if (std::find(
+                available_sizes.begin(),
+                available_sizes.end(),
+                requested_size
+            ) == available_sizes.end())
+            {
+                std::cerr
+                    << "Invalid dataset size: "
+                    << argument << "\n";
+
+                return 2;
+            }
+
+            if (std::find(
+                dataset_sizes.begin(),
+                dataset_sizes.end(),
+                requested_size
+            ) == dataset_sizes.end())
+            {
+                dataset_sizes.push_back(requested_size);
+            }
+        }
+        catch (...)
+        {
+            std::cerr << "Invalid dataset argument.\n";
+            return 2;
         }
     }
+
+    if (!has_dataset_argument)
+        dataset_sizes = available_sizes;
 
     if (dataset_sizes.empty())
     {
@@ -1231,7 +1410,11 @@ int main(int argc, char* argv[])
     std::cout << "Measured repetitions: " << repetitions << "\n";
     std::cout << "Algorithms: 4\n";
     std::cout << "Dataset sizes: " << dataset_sizes.size() << "\n";
-    std::cout << "Execution mode: Single-threaded\n";
+    if (thread_count == 1)
+        std::cout << "Execution mode: Single-threaded\n";
+    else
+        std::cout << "Execution mode: Multi-threaded ("
+                  << thread_count << " threads)\n";
 
     std::cout << "\nStarting benchmarks...\n";
 
@@ -1239,11 +1422,23 @@ int main(int argc, char* argv[])
 
     for (int size : dataset_sizes)
     {
-        bool result = run_dataset_benchmark(
-            size,
-            warmup_runs,
-            repetitions
-        );
+        bool result = false;
+
+        try
+        {
+            result = run_dataset_benchmark(
+                size,
+                warmup_runs,
+                repetitions,
+                thread_count
+            );
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr
+                << "Benchmark failed: "
+                << error.what() << "\n";
+        }
 
         if (!result)
             all_successful = false;

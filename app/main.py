@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QCheckBox,
     QProgressBar,
+    QSpinBox,
     QTextEdit,
 )
 
@@ -58,6 +59,8 @@ class SpeedBench(QMainWindow):
         # Most recently completed benchmark
         self.last_benchmark_results = None
         self.last_submission_id = None
+        self.last_benchmark_thread_count = None
+        self.current_thread_count = 1
         self.visualization_trace_path = None
 
         # Remember which benchmark the visualization trace belongs to.
@@ -411,7 +414,7 @@ class SpeedBench(QMainWindow):
         latest_layout = QVBoxLayout(latest_panel)
         latest_layout.setContentsMargins(18, 18, 18, 18)
 
-        latest_heading = QLabel("Latest 1M Merge Sort")
+        latest_heading = QLabel("Latest 1M Merge Sort (all modes)")
         latest_heading.setObjectName("Muted")
 
         self.latest_merge_label = QLabel(
@@ -429,7 +432,7 @@ class SpeedBench(QMainWindow):
         best_layout = QVBoxLayout(best_panel)
         best_layout.setContentsMargins(18, 18, 18, 18)
 
-        best_heading = QLabel("Best 1M Merge Sort")
+        best_heading = QLabel("Best 1M Merge Sort (all modes)")
         best_heading.setObjectName("Muted")
 
         self.best_merge_label = QLabel(
@@ -471,12 +474,12 @@ class SpeedBench(QMainWindow):
         results_layout = QVBoxLayout(results_panel)
         results_layout.setContentsMargins(22, 20, 22, 20)
 
-        results_heading = QLabel(
+        self.dashboard_results_heading = QLabel(
             "LATEST BENCHMARK RESULTS — 1 MILLION NUMBERS"
         )
-        results_heading.setObjectName("Muted")
+        self.dashboard_results_heading.setObjectName("Muted")
 
-        results_layout.addWidget(results_heading)
+        results_layout.addWidget(self.dashboard_results_heading)
 
         self.algorithm_labels = {}
 
@@ -515,11 +518,28 @@ class SpeedBench(QMainWindow):
         self.chart_dataset_filter.addItem("10M", 10000000)
         self.chart_dataset_filter.setCurrentIndex(1)
 
+        self.chart_thread_filter = QComboBox()
+        logical_threads = max(
+            1,
+            min(512, int(self.system_info.get("logical_threads") or 1))
+        )
+
+        for thread_count in range(1, logical_threads + 1):
+            self.chart_thread_filter.addItem(
+                self.get_execution_mode(thread_count),
+                self.get_execution_mode(thread_count)
+            )
+
+        self.chart_thread_filter.addItem("All modes", "All modes")
+
         chart_filters.addWidget(QLabel("Algorithm:"))
         chart_filters.addWidget(self.chart_algorithm_filter)
         chart_filters.addSpacing(15)
         chart_filters.addWidget(QLabel("Dataset:"))
         chart_filters.addWidget(self.chart_dataset_filter)
+        chart_filters.addSpacing(15)
+        chart_filters.addWidget(QLabel("Threads:"))
+        chart_filters.addWidget(self.chart_thread_filter)
         chart_filters.addStretch()
 
         chart_layout.addLayout(chart_filters)
@@ -548,6 +568,10 @@ class SpeedBench(QMainWindow):
         )
 
         self.chart_dataset_filter.currentIndexChanged.connect(
+            self.refresh_performance_chart
+        )
+
+        self.chart_thread_filter.currentIndexChanged.connect(
             self.refresh_performance_chart
         )
 
@@ -664,8 +688,32 @@ class SpeedBench(QMainWindow):
             QLabel("Measurement: Median execution time")
         )
 
-        config_layout.addWidget(
-            QLabel("Execution mode: Single-threaded")
+        thread_selection = QHBoxLayout()
+        thread_selection.addWidget(QLabel("Threads:"))
+
+        self.thread_count_selector = QComboBox()
+        logical_threads = max(
+            1,
+            min(512, int(self.system_info.get("logical_threads") or 1))
+        )
+
+        for thread_count in range(1, logical_threads + 1):
+            self.thread_count_selector.addItem(
+                self.get_thread_option_label(thread_count),
+                thread_count
+            )
+
+        thread_selection.addWidget(self.thread_count_selector)
+        thread_selection.addStretch()
+        config_layout.addLayout(thread_selection)
+
+        self.execution_mode_label = QLabel(
+            f"Execution mode: {self.get_execution_mode(1)}"
+        )
+        config_layout.addWidget(self.execution_mode_label)
+
+        self.thread_count_selector.currentIndexChanged.connect(
+            self.update_execution_mode_label
         )
 
         layout.addWidget(config_panel)
@@ -913,6 +961,8 @@ class SpeedBench(QMainWindow):
             return
 
         self.current_datasets = list(dataset_sizes)
+        thread_count = self.thread_count_selector.currentData()
+        self.current_thread_count = int(thread_count)
 
         self.completed_stages = 0
         self.total_stages = len(dataset_sizes) * len(self.algorithms)
@@ -922,6 +972,7 @@ class SpeedBench(QMainWindow):
 
         self.last_benchmark_results = None
         self.last_submission_id = None
+        self.last_benchmark_thread_count = None
         self.visualization_trace_path = None
 
         self.pending_visualization_algorithm = None
@@ -940,6 +991,9 @@ class SpeedBench(QMainWindow):
         self.upload_results_button.setText(
             "Upload Results to Online Leaderboard"
         )
+        self.upload_results_button.setToolTip(
+            "Complete a benchmark before uploading its results."
+        )
 
         self.progress_bar.setValue(0)
 
@@ -953,13 +1007,17 @@ class SpeedBench(QMainWindow):
 
         self.benchmark_page_button.setEnabled(False)
         self.benchmark_page_button.setText("Benchmark Running...")
+        self.thread_count_selector.setEnabled(False)
 
         self.run_button.setEnabled(False)
         self.run_button.setText("Benchmark Running...")
 
         try:
 
-            self.benchmark_runner.start(dataset_sizes)
+            self.benchmark_runner.start(
+                dataset_sizes,
+                thread_count=self.current_thread_count
+            )
 
         except Exception as error:
 
@@ -1295,7 +1353,9 @@ class SpeedBench(QMainWindow):
                 results=results,
                 warmup_runs=1,
                 repetitions=5,
-                execution_mode="Single-threaded"
+                execution_mode=self.get_execution_mode(
+                    self.current_thread_count
+                )
             )
 
         except Exception as error:
@@ -1312,6 +1372,7 @@ class SpeedBench(QMainWindow):
 
         # Keep the completed results available for online submission
         self.last_benchmark_results = results
+        self.last_benchmark_thread_count = self.current_thread_count
 
         # Enable visualization only for datasets completed in this run.
         self.visualization_dataset_selector.clear()
@@ -1344,6 +1405,9 @@ class SpeedBench(QMainWindow):
 
         self.upload_results_button.setText(
             "Upload Results to Online Leaderboard"
+        )
+        self.upload_results_button.setToolTip(
+            "Upload the completed benchmark with its selected thread count."
         )
 
         # Update status
@@ -1386,6 +1450,10 @@ class SpeedBench(QMainWindow):
         if 1000000 in results:
 
             million_results = results[1000000]
+            self.dashboard_results_heading.setText(
+                "LATEST BENCHMARK RESULTS — 1 MILLION NUMBERS — "
+                f"{self.get_execution_mode(self.current_thread_count)}"
+            )
 
             for algorithm in self.algorithms:
 
@@ -1397,6 +1465,9 @@ class SpeedBench(QMainWindow):
         self.populate_benchmark_results(results)
 
         # Refresh other pages
+        self.leaderboard_thread_filter.setValue(
+            self.current_thread_count
+        )
         self.refresh_history()
         self.refresh_leaderboard()
         self.refresh_performance_chart()
@@ -1419,6 +1490,7 @@ class SpeedBench(QMainWindow):
 
         self.run_button.setEnabled(True)
         self.run_button.setText("Run CPU Benchmark")
+        self.thread_count_selector.setEnabled(True)
 
     def populate_benchmark_results(self, results):
 
@@ -1502,7 +1574,10 @@ class SpeedBench(QMainWindow):
             response = self.api.submit_benchmark(
                 hardware=self.system_info,
                 results=self.last_benchmark_results,
-                benchmark_version=self.BENCHMARK_VERSION
+                benchmark_version=self.BENCHMARK_VERSION,
+                execution_mode=self.get_execution_mode(
+                    self.last_benchmark_thread_count
+                )
             )
 
             self.last_submission_id = response["submission_id"]
@@ -1527,6 +1602,9 @@ class SpeedBench(QMainWindow):
 
             self.upload_results_button.setText(
                 "Upload Results to Online Leaderboard"
+            )
+            self.upload_results_button.setToolTip(
+                "Upload the completed benchmark with its selected thread count."
             )
 
             QMessageBox.critical(
@@ -1588,6 +1666,7 @@ class SpeedBench(QMainWindow):
 
         algorithm = self.chart_algorithm_filter.currentText()
         dataset_size = self.chart_dataset_filter.currentData()
+        execution_mode = self.chart_thread_filter.currentData()
 
         history = self.database.get_all_history()
 
@@ -1599,6 +1678,12 @@ class SpeedBench(QMainWindow):
                 continue
 
             if result["dataset_size"] != dataset_size:
+                continue
+
+            if (
+                execution_mode != "All modes"
+                and result["execution_mode"] != execution_mode
+            ):
                 continue
 
             time_value = result.get(
@@ -1789,6 +1874,11 @@ class SpeedBench(QMainWindow):
         self.dataset_filter.addItem("1,000,000 numbers (1M)", 1000000)
         self.dataset_filter.addItem("10,000,000 numbers (10M)", 10000000)
 
+        self.leaderboard_thread_filter = QSpinBox()
+        self.leaderboard_thread_filter.setRange(1, 512)
+        self.leaderboard_thread_filter.setValue(1)
+        self.leaderboard_thread_filter.setSuffix(" threads")
+
         self.leaderboard_source_filter = QComboBox()
         self.leaderboard_source_filter.addItems([
             "Local",
@@ -1805,6 +1895,10 @@ class SpeedBench(QMainWindow):
 
         filters_layout.addWidget(QLabel("Dataset:"))
         filters_layout.addWidget(self.dataset_filter)
+        filters_layout.addSpacing(15)
+
+        filters_layout.addWidget(QLabel("Benchmark threads:"))
+        filters_layout.addWidget(self.leaderboard_thread_filter)
         filters_layout.addStretch()
 
         layout.addLayout(filters_layout)
@@ -1864,6 +1958,10 @@ class SpeedBench(QMainWindow):
             self.refresh_leaderboard
         )
 
+        self.leaderboard_thread_filter.valueChanged.connect(
+            self.refresh_leaderboard
+        )
+
         self.leaderboard_source_filter.currentIndexChanged.connect(
             self.refresh_leaderboard
         )
@@ -1876,6 +1974,9 @@ class SpeedBench(QMainWindow):
 
         algorithm = self.algorithm_filter.currentText()
         dataset_size = self.dataset_filter.currentData()
+        execution_mode = self.get_execution_mode(
+            self.leaderboard_thread_filter.value()
+        )
         source = self.leaderboard_source_filter.currentText()
 
         self.leaderboard_table.setRowCount(0)
@@ -1887,7 +1988,8 @@ class SpeedBench(QMainWindow):
 
             results = self.database.get_leaderboard(
                 algorithm,
-                dataset_size
+                dataset_size,
+                execution_mode
             )
 
             self.leaderboard_table.setRowCount(len(results))
@@ -1918,13 +2020,15 @@ class SpeedBench(QMainWindow):
             if results:
 
                 self.leaderboard_status.setText(
-                    f"{len(results)} processor model(s) found in local history."
+                    f"{len(results)} processor model(s) found in local "
+                    f"history for {execution_mode}."
                 )
 
             else:
 
                 self.leaderboard_status.setText(
-                    "No local benchmark results are available for this selection yet."
+                    "No local benchmark results are available for this "
+                    f"{execution_mode} selection yet."
                 )
 
             return
@@ -1943,7 +2047,8 @@ class SpeedBench(QMainWindow):
             response = self.api.get_leaderboard(
                 algorithm=algorithm,
                 dataset_size=dataset_size,
-                benchmark_version=self.BENCHMARK_VERSION
+                benchmark_version=self.BENCHMARK_VERSION,
+                execution_mode=execution_mode
             )
 
             results = response.get("results", [])
@@ -1977,6 +2082,7 @@ class SpeedBench(QMainWindow):
 
                 self.leaderboard_status.setText(
                     f"{len(results)} processor model(s) found online. "
+                    f"Showing {execution_mode} results. "
                     "Lower benchmark times receive higher rankings."
                 )
 
@@ -1984,7 +2090,7 @@ class SpeedBench(QMainWindow):
 
                 self.leaderboard_status.setText(
                     "The online server is connected, but no results "
-                    "are available for this selection."
+                    f"are available for this {execution_mode} selection."
                 )
 
         except Exception as error:
@@ -2017,12 +2123,13 @@ class SpeedBench(QMainWindow):
         layout.addWidget(subtitle)
 
         self.history_table = QTableWidget()
-        self.history_table.setColumnCount(7)
+        self.history_table.setColumnCount(8)
 
         self.history_table.setHorizontalHeaderLabels([
             "Date",
             "Processor",
             "Dataset",
+            "Execution Mode",
             "Merge Sort",
             "Quick Sort",
             "Heap Sort",
@@ -2069,6 +2176,7 @@ class SpeedBench(QMainWindow):
                 result["benchmark_date"].replace("T", " "),
                 result["cpu_name"],
                 dataset_label,
+                result["execution_mode"],
                 self.format_time(result["merge_sort_ms"]),
                 self.format_time(result["quick_sort_ms"]),
                 self.format_time(result["heap_sort_ms"]),
@@ -2145,6 +2253,30 @@ class SpeedBench(QMainWindow):
     # =================================================
     # FORMATTING
     # =================================================
+
+    @staticmethod
+    def get_execution_mode(thread_count):
+
+        if thread_count == 1:
+            return "Single-threaded"
+
+        return f"Multi-threaded ({thread_count} threads)"
+
+    @staticmethod
+    def get_thread_option_label(thread_count):
+
+        if thread_count == 1:
+            return "1 thread (single-threaded)"
+
+        return f"{thread_count} threads"
+
+    def update_execution_mode_label(self):
+
+        thread_count = int(self.thread_count_selector.currentData())
+
+        self.execution_mode_label.setText(
+            f"Execution mode: {self.get_execution_mode(thread_count)}"
+        )
 
     @staticmethod
     def format_time(value):

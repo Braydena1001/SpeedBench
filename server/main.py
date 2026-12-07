@@ -27,6 +27,7 @@ from .models import (
     BenchmarkSubmissionResponse,
     ALLOWED_ALGORITHMS,
     ALLOWED_DATASET_SIZES,
+    execution_mode_thread_count,
 )
 
 
@@ -182,6 +183,11 @@ def get_leaderboard(
     algorithm: str = Query(...),
     dataset_size: int = Query(...),
     benchmark_version: str = Query(...),
+    execution_mode: str = Query(
+        default="Single-threaded",
+        min_length=1,
+        max_length=50
+    ),
     database: Session = Depends(get_database)
 ):
 
@@ -199,6 +205,13 @@ def get_leaderboard(
             detail="Unsupported dataset size."
         )
 
+    if execution_mode_thread_count(execution_mode) is None:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported benchmark execution mode."
+        )
+
     rows = (
         database.query(
             BenchmarkSubmission.cpu_name,
@@ -212,7 +225,7 @@ def get_leaderboard(
             BenchmarkMeasurement.algorithm == algorithm,
             BenchmarkMeasurement.dataset_size == dataset_size,
             BenchmarkSubmission.benchmark_version == benchmark_version,
-            BenchmarkSubmission.execution_mode == "Single-threaded",
+            BenchmarkSubmission.execution_mode == execution_mode,
         )
         .all()
     )
@@ -247,6 +260,7 @@ def get_leaderboard(
         "algorithm": algorithm,
         "dataset_size": dataset_size,
         "benchmark_version": benchmark_version,
+        "execution_mode": execution_mode,
         "results": leaderboard,
     }
 

@@ -1,5 +1,5 @@
 
-from typing import Literal
+import re
 
 from pydantic import (
     BaseModel,
@@ -26,6 +26,29 @@ ALLOWED_ALGORITHMS = {
     "Heap Sort",
     "std::sort",
 }
+
+SINGLE_THREAD_MODE = "Single-threaded"
+
+
+def execution_mode_thread_count(value):
+
+    if value == SINGLE_THREAD_MODE:
+        return 1
+
+    match = re.fullmatch(
+        r"Multi-threaded \(([1-9][0-9]*) threads\)",
+        value
+    )
+
+    if not match:
+        return None
+
+    thread_count = int(match.group(1))
+
+    if thread_count < 2 or thread_count > 512:
+        return None
+
+    return thread_count
 
 
 # =====================================================
@@ -101,7 +124,10 @@ class BenchmarkSubmissionInput(BaseModel):
         max_length=30
     )
 
-    execution_mode: Literal["Single-threaded"]
+    execution_mode: str = Field(
+        min_length=1,
+        max_length=50
+    )
 
     measurements: list[MeasurementInput] = Field(
         min_length=4,
@@ -130,6 +156,17 @@ class BenchmarkSubmissionInput(BaseModel):
 
         return value
 
+    @field_validator("execution_mode")
+    @classmethod
+    def validate_execution_mode(cls, value):
+
+        value = value.strip()
+
+        if execution_mode_thread_count(value) is None:
+            raise ValueError("Unsupported benchmark execution mode")
+
+        return value
+
     @model_validator(mode="after")
     def validate_submission(self):
 
@@ -137,6 +174,15 @@ class BenchmarkSubmissionInput(BaseModel):
         if self.logical_threads < self.physical_cores:
             raise ValueError(
                 "Logical threads cannot be fewer than physical cores"
+            )
+
+        benchmark_threads = execution_mode_thread_count(
+            self.execution_mode
+        )
+
+        if benchmark_threads > self.logical_threads:
+            raise ValueError(
+                "Benchmark thread count cannot exceed logical threads"
             )
 
         # Ensure there are no duplicate measurements.

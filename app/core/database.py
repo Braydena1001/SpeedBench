@@ -380,7 +380,8 @@ class SpeedBenchDatabase:
     def get_leaderboard(
         self,
         algorithm,
-        dataset_size
+        dataset_size,
+        execution_mode="Single-threaded"
     ):
 
         with self.connect() as connection:
@@ -398,12 +399,13 @@ class SpeedBenchDatabase:
                 WHERE
                     m.algorithm = ?
                     AND m.dataset_size = ?
-                    AND r.execution_mode = 'Single-threaded'
+                    AND r.execution_mode = ?
 
                 ORDER BY r.cpu_name
             """, (
                 algorithm,
-                dataset_size
+                dataset_size,
+                execution_mode
             )).fetchall()
 
         grouped_results = {}
