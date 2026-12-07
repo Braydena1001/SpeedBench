@@ -44,7 +44,7 @@ from app.core.api_client import SpeedBenchAPI
 
 class SpeedBench(QMainWindow):
 
-    BENCHMARK_VERSION = "0.1.0"
+    BENCHMARK_VERSION = "0.2.0"
 
     def __init__(self):
         super().__init__()
@@ -328,7 +328,7 @@ class SpeedBench(QMainWindow):
 
         sidebar_layout.addStretch()
 
-        version = QLabel("SpeedBench v0.1.0")
+        version = QLabel(f"SpeedBench v{self.BENCHMARK_VERSION}")
         version.setObjectName("Muted")
 
         version.setAlignment(
