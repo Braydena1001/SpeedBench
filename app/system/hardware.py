@@ -46,7 +46,7 @@ $operatingSystem = Get-CimInstance Win32_OperatingSystem
 $processor = Get-CimInstance Win32_Processor | Select-Object -First 1
 $motherboard = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
 $bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
-$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name } | Select-Object Name, AdapterRAM, DriverVersion)
+$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name } | Select-Object Name, DriverVersion)
 $vramEntries = @()
 $displayClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 foreach ($key in Get-ChildItem $displayClass -ErrorAction SilentlyContinue) {
@@ -227,14 +227,25 @@ def _find_vram_for_gpu(gpu_name, vram_entries):
     if not gpu_key:
         return None
 
+    exact_matches = []
+    partial_matches = []
     for entry in vram_entries:
         entry_key = _normalize_gpu_name(entry.get("name", ""))
-        if entry_key and (
-            entry_key == gpu_key
-            or entry_key in gpu_key
-            or gpu_key in entry_key
-        ):
-            return entry.get("vramBytes")
+        if not entry_key:
+            continue
+        if entry_key == gpu_key:
+            exact_matches.append(entry)
+        elif entry_key in gpu_key or gpu_key in entry_key:
+            partial_matches.append(entry)
+
+    matches = exact_matches or partial_matches
+    memory_sizes = {
+        entry.get("vramBytes")
+        for entry in matches
+        if entry.get("vramBytes")
+    }
+    if len(memory_sizes) == 1:
+        return memory_sizes.pop()
 
     return None
 

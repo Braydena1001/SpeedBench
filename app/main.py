@@ -744,7 +744,7 @@ class SpeedBench(QMainWindow):
         if isinstance(gpus, dict):
             gpus = [gpus]
         for index, gpu in enumerate(gpus, start=1):
-            adapter_ram = gpu.get("VramBytes") or gpu.get("AdapterRAM")
+            adapter_ram = gpu.get("VramBytes")
             ram_detail = self.format_bytes(adapter_ram) if adapter_ram else "Unknown"
             rows.append((
                 "Graphics",
