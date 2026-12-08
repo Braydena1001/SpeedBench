@@ -6,6 +6,8 @@
 
 - Disabled UPX compression in the Windows package to reduce antivirus
   false-positive risk.
+- Improved GPU VRAM detection with DXGI adapter data and PCI device matching;
+  removed the unreliable WMI `AdapterRAM` fallback.
 - Updated the app, benchmark submissions, leaderboard requests, and API
   version to `0.3.1`.
 
