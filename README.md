@@ -3,8 +3,7 @@ This benchmark is just a fun project and a learning experience for me. I have be
 Benchmarks can run with one thread or with a selected number of CPU threads.
 Multi-threaded runs sort independent portions of each dataset concurrently and
 merge the sorted portions before verifying the result. The selected execution
-mode is recorded in local history; online leaderboard submissions currently
-remain limited to single-threaded runs.
+mode is recorded in local history; online leaderboard submissions show both single threaded and multi threaded runs.
 
 The CPU Stress Test page can apply a sustained workload for 1 to 300 seconds
 using a selected number of CPU threads. It does not monitor temperatures:
