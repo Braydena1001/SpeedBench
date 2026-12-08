@@ -329,12 +329,13 @@ class SpeedBench(QMainWindow):
 
         navigation = [
             ("Dashboard", 0),
-            ("Benchmark", 1),
-            ("CPU Stress Test", 2),
-            ("Leaderboards", 3),
-            ("History", 4),
-            ("Visualizer", 5),
-            ("Settings", 6),
+            ("System Specs", 1),
+            ("Benchmark", 2),
+            ("CPU Stress Test", 3),
+            ("Leaderboards", 4),
+            ("History", 5),
+            ("Visualizer", 6),
+            ("Settings", 7),
         ]
 
         self.nav_buttons = []
@@ -368,6 +369,7 @@ class SpeedBench(QMainWindow):
 
         # Pages
         self.pages.addWidget(self.create_dashboard())
+        self.pages.addWidget(self.create_system_specs_page())
         self.pages.addWidget(self.create_benchmark_page())
         self.pages.addWidget(self.create_stress_test_page())
         self.pages.addWidget(self.create_leaderboards_page())
@@ -625,6 +627,206 @@ class SpeedBench(QMainWindow):
         scroll_area.setWidget(page)
 
         return scroll_area
+
+    # =================================================
+    # SYSTEM SPECS
+    # =================================================
+
+    def create_system_specs_page(self):
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("System Specs")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "Complete hardware and operating system overview."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        refresh_button = QPushButton("Refresh System Information")
+        refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_button.setFixedWidth(230)
+        refresh_button.clicked.connect(self.refresh_system_specs)
+        layout.addWidget(refresh_button)
+
+        panel = QFrame()
+        panel.setObjectName("Panel")
+
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(12, 12, 12, 12)
+
+        self.system_specs_table = QTableWidget()
+        self.system_specs_table.setColumnCount(3)
+        self.system_specs_table.setHorizontalHeaderLabels([
+            "Category",
+            "Component",
+            "Details"
+        ])
+        self.system_specs_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.system_specs_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.system_specs_table.setAlternatingRowColors(True)
+        self.system_specs_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.system_specs_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.system_specs_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.Stretch
+        )
+
+        panel_layout.addWidget(self.system_specs_table)
+        layout.addWidget(panel)
+
+        self.refresh_system_specs()
+
+        scroll_area.setWidget(page)
+        return scroll_area
+
+    def refresh_system_specs(self):
+
+        if not hasattr(self, "system_specs_table"):
+            return
+
+        self.system_info = get_system_info()
+
+        rows = [
+            ("Operating System", "Name", self.system_info.get("os_name", "Unknown")),
+            ("Operating System", "Version", self.system_info.get("os_version", "Unknown")),
+            ("Operating System", "Build", self.system_info.get("os_build", "Unknown")),
+            ("Operating System", "Architecture", self.system_info.get("architecture", "Unknown")),
+            ("System", "Computer Name", self.system_info.get("computer_name", "Unknown")),
+            ("System", "Manufacturer", self.system_info.get("manufacturer", "Unknown")),
+            ("System", "Model", self.system_info.get("model", "Unknown")),
+            ("Processor", "Name", self.system_info.get("cpu_name", "Unknown")),
+            ("Processor", "Physical Cores",
+             str(self.system_info.get("physical_cores") or "Unknown")),
+            ("Processor", "Logical Threads",
+             str(self.system_info.get("logical_threads") or "Unknown")),
+            ("Memory", "Installed RAM",
+             f'{self.system_info.get("total_ram", 0)} GB'),
+        ]
+
+        motherboard = self.system_info.get("motherboard") or {}
+        rows.extend([
+            ("Motherboard", "Manufacturer",
+             motherboard.get("manufacturer", "Unknown")),
+            ("Motherboard", "Model",
+             motherboard.get("product", "Unknown")),
+            ("Motherboard", "Serial Number",
+             motherboard.get("serialNumber", "Unknown")),
+        ])
+
+        bios = self.system_info.get("bios") or {}
+        rows.extend([
+            ("BIOS", "Manufacturer", bios.get("manufacturer", "Unknown")),
+            ("BIOS", "Name", bios.get("name", "Unknown")),
+            ("BIOS", "Version", bios.get("version", "Unknown")),
+            ("BIOS", "Release Date", bios.get("releaseDate", "Unknown")),
+        ])
+
+        gpus = self.system_info.get("gpus") or []
+        if isinstance(gpus, dict):
+            gpus = [gpus]
+        for index, gpu in enumerate(gpus, start=1):
+            adapter_ram = gpu.get("VramBytes") or gpu.get("AdapterRAM")
+            ram_detail = self.format_bytes(adapter_ram) if adapter_ram else "Unknown"
+            rows.append((
+                "Graphics",
+                f"GPU {index}: {gpu.get('Name', 'Unknown')}",
+                f"VRAM: {ram_detail} | Driver: {gpu.get('DriverVersion', 'Unknown')}"
+            ))
+        if not gpus:
+            rows.append(("Graphics", "GPU", "Not detected"))
+
+        disks = self.system_info.get("disks") or []
+        if isinstance(disks, dict):
+            disks = [disks]
+        for index, disk in enumerate(disks, start=1):
+            rows.append((
+                "Storage",
+                f"Disk {index}: {disk.get('Model', 'Unknown')}",
+                f"{disk.get('MediaType', 'Unknown')} | "
+                f"{disk.get('InterfaceType', 'Unknown')} | "
+                f"{self.format_bytes(disk.get('Size'))}"
+            ))
+        if not disks:
+            rows.append(("Storage", "Disk", "Not detected"))
+
+        network_adapters = self.system_info.get("network_adapters") or []
+        if isinstance(network_adapters, dict):
+            network_adapters = [network_adapters]
+        for index, adapter in enumerate(network_adapters, start=1):
+            speed = adapter.get("Speed")
+            speed_detail = self.format_network_speed(speed) if speed else "Unknown speed"
+            rows.append((
+                "Network",
+                f"Adapter {index}: {adapter.get('Name', 'Unknown')}",
+                f"{adapter.get('AdapterType', 'Unknown')} | "
+                f"{adapter.get('MACAddress', 'Unknown MAC')} | {speed_detail}"
+            ))
+        if not network_adapters:
+            rows.append(("Network", "Adapter", "Not detected"))
+
+        if self.system_info.get("boot_time"):
+            rows.append((
+                "System",
+                "Last Boot",
+                str(self.system_info["boot_time"])
+            ))
+
+        self.system_specs_table.setRowCount(len(rows))
+        for row, (category, component, details) in enumerate(rows):
+            values = [category, component, str(details)]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                self.system_specs_table.setItem(row, column, item)
+
+        self.system_specs_table.resizeRowsToContents()
+
+    def format_bytes(self, byte_count):
+        try:
+            value = float(byte_count)
+        except (TypeError, ValueError):
+            return "Unknown"
+
+        if value <= 0:
+            return "0 GB"
+
+        gb = value / (1024 ** 3)
+        if gb >= 1024:
+            return f"{gb / 1024:.1f} TB"
+        return f"{gb:.1f} GB"
+
+    def format_network_speed(self, bits_per_second):
+        try:
+            value = float(bits_per_second)
+        except (TypeError, ValueError):
+            return "Unknown speed"
+
+        if value >= 9223372036854775807:
+            return "Unknown speed"
+        if value >= 1000000000:
+            return f"{value / 1000000000:.1f} Gbps"
+        if value >= 1000000:
+            return f"{value / 1000000:.0f} Mbps"
+        return f"{value:.0f} bps"
 
     # =================================================
     # BENCHMARK PAGE
@@ -1527,7 +1729,7 @@ class SpeedBench(QMainWindow):
             "Visualization loaded successfully with actual benchmark results."
         )
 
-        self.change_page(4)
+        self.change_page(5)
 
     # =================================================
     # LIVE OUTPUT
@@ -2547,10 +2749,13 @@ class SpeedBench(QMainWindow):
         if index == 0:
             self.refresh_performance_chart()
 
-        if index == 3:
-            self.refresh_leaderboard()
+        if index == 1:
+            self.refresh_system_specs()
 
         if index == 4:
+            self.refresh_leaderboard()
+
+        if index == 5:
             self.refresh_history()
 
     def closeEvent(self, event):

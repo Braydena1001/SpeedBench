@@ -1,41 +1,247 @@
 
 import subprocess
 import psutil
+import platform
+import json
+import os
 
 
 def get_system_info():
+    windows_data = _get_windows_hardware_info()
 
-    # Detect processor name using Windows
-    try:
-        cpu_name = subprocess.check_output(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "(Get-CimInstance Win32_Processor | "
-                "Select-Object -First 1 -ExpandProperty Name)"
-            ],
-            text=True,
-            timeout=5
-        ).strip()
-
-    except Exception:
-        cpu_name = "Unknown Processor"
-
-    # Detect CPU cores and threads
-    physical_cores = psutil.cpu_count(logical=False)
-    logical_threads = psutil.cpu_count(logical=True)
-
-    # Detect installed RAM
-    total_ram = psutil.virtual_memory().total
-
-    total_ram_gb = round(
-        total_ram / (1024 ** 3), 1
-    )
+    cpu_name = windows_data.get("cpu_name") or "Unknown Processor"
+    physical_cores = windows_data.get("physical_cores") or psutil.cpu_count(logical=False)
+    logical_threads = windows_data.get("logical_threads") or psutil.cpu_count(logical=True)
+    total_ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
 
     return {
         "cpu_name": cpu_name,
         "physical_cores": physical_cores,
         "logical_threads": logical_threads,
-        "total_ram": total_ram_gb
+        "total_ram": total_ram_gb,
+        "os_name": windows_data.get("os_name") or platform.platform(),
+        "os_version": windows_data.get("os_version") or platform.version(),
+        "os_build": windows_data.get("os_build") or "",
+        "architecture": windows_data.get("architecture") or platform.machine(),
+        "computer_name": windows_data.get("computer_name") or platform.node(),
+        "manufacturer": windows_data.get("manufacturer") or "Unknown",
+        "model": windows_data.get("model") or "Unknown",
+        "motherboard": windows_data.get("motherboard") or {},
+        "bios": windows_data.get("bios") or {},
+        "gpus": windows_data.get("gpus") or [],
+        "disks": windows_data.get("disks") or [],
+        "network_adapters": windows_data.get("network_adapters") or [],
+        "boot_time": windows_data.get("boot_time") or "",
     }
+
+
+def _get_windows_hardware_info():
+    if platform.system().lower() != "windows":
+        return {}
+
+    script = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$computer = Get-CimInstance Win32_ComputerSystem
+$operatingSystem = Get-CimInstance Win32_OperatingSystem
+$processor = Get-CimInstance Win32_Processor | Select-Object -First 1
+$motherboard = Get-CimInstance Win32_BaseBoard | Select-Object -First 1
+$bios = Get-CimInstance Win32_BIOS | Select-Object -First 1
+$gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name } | Select-Object Name, AdapterRAM, DriverVersion)
+$vramEntries = @()
+$displayClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+foreach ($key in Get-ChildItem $displayClass -ErrorAction SilentlyContinue) {
+    $properties = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
+    $name = $properties.'HardwareInformation.AdapterString'
+    if (-not $name) { $name = $properties.'DriverDesc' }
+    $memory = $properties.'HardwareInformation.MemorySize'
+    if ($name -and $memory) {
+        $memoryBytes = 0
+        if ($memory -is [byte[]]) {
+            for ($i = 0; $i -lt [Math]::Min($memory.Length, 8); $i++) {
+                $memoryBytes += ([long]$memory[$i] -shl (8 * $i))
+            }
+        } else {
+            try { $memoryBytes = [long]$memory } catch {}
+        }
+        if ($memoryBytes -gt 0) {
+            $vramEntries += @{ name = [string]$name; vramBytes = $memoryBytes }
+        }
+    }
+}
+$disks = @(Get-CimInstance Win32_DiskDrive | Select-Object Model, MediaType, Size, InterfaceType)
+$network = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetEnabled -eq $true -or $_.PhysicalAdapter -eq $true } | Select-Object -First 10 Name, AdapterType, MACAddress, Speed)
+
+@{
+    cpuName = $processor.Name
+    physicalCores = $processor.NumberOfCores
+    logicalThreads = $processor.NumberOfLogicalProcessors
+    osName = $operatingSystem.Caption
+    osVersion = $operatingSystem.Version
+    osBuild = $operatingSystem.BuildNumber
+    architecture = $operatingSystem.OSArchitecture
+    computerName = $computer.Name
+    manufacturer = $computer.Manufacturer
+    model = $computer.Model
+    motherboard = @{
+        manufacturer = $motherboard.Manufacturer
+        product = $motherboard.Product
+        serialNumber = $motherboard.SerialNumber
+    }
+    bios = @{
+        manufacturer = $bios.Manufacturer
+        name = $bios.Name
+        version = $bios.Version
+        releaseDate = $bios.ReleaseDate
+    }
+    gpus = $gpus
+    vramEntries = $vramEntries
+    disks = $disks
+    networkAdapters = $network
+    bootTime = $operatingSystem.LastBootUpTime
+} | ConvertTo-Json -Compress -Depth 5
+"""
+
+    try:
+        output = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", script],
+            text=True,
+            timeout=15
+        )
+        if not output.strip():
+            return {}
+
+        data = json.loads(output)
+        gpus = data.get("gpus") or []
+        if isinstance(gpus, dict):
+            gpus = [gpus]
+
+        vram_entries = _get_gpu_vram_entries(
+            data.get("vramEntries") or []
+        )
+        for gpu in gpus:
+            gpu_name = str(gpu.get("Name") or "")
+            accurate_vram = _find_vram_for_gpu(
+                gpu_name,
+                vram_entries
+            )
+            if accurate_vram:
+                gpu["VramBytes"] = accurate_vram
+
+        return {
+            "cpu_name": data.get("cpuName"),
+            "physical_cores": data.get("physicalCores"),
+            "logical_threads": data.get("logicalThreads"),
+            "os_name": data.get("osName"),
+            "os_version": data.get("osVersion"),
+            "os_build": data.get("osBuild"),
+            "architecture": data.get("architecture"),
+            "computer_name": data.get("computerName"),
+            "manufacturer": data.get("manufacturer"),
+            "model": data.get("model"),
+            "motherboard": data.get("motherboard") or {},
+            "bios": data.get("bios") or {},
+            "gpus": gpus,
+            "disks": data.get("disks") or [],
+            "network_adapters": data.get("networkAdapters") or [],
+            "boot_time": str(data.get("bootTime") or ""),
+        }
+    except Exception:
+        return {}
+
+
+def _get_gpu_vram_entries(registry_entries):
+    vram_entries = []
+
+    nvidia_smi = _find_nvidia_smi()
+    if nvidia_smi:
+        try:
+            output = subprocess.check_output(
+                [
+                    nvidia_smi,
+                    "--query-gpu=name,memory.total",
+                    "--format=csv,noheader,nounits"
+                ],
+                text=True,
+                timeout=8,
+                stderr=subprocess.DEVNULL
+            )
+            for line in output.splitlines():
+                parts = [part.strip() for part in line.split(",", 1)]
+                if len(parts) == 2:
+                    try:
+                        memory_mib = float(parts[1])
+                        vram_entries.append({
+                            "name": parts[0],
+                            "vramBytes": int(memory_mib * 1024 * 1024)
+                        })
+                    except (TypeError, ValueError):
+                        pass
+        except Exception:
+            pass
+
+    for entry in registry_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "")
+        try:
+            memory_bytes = int(entry.get("vramBytes") or 0)
+        except (TypeError, ValueError):
+            memory_bytes = 0
+        if name and memory_bytes > 0:
+            vram_entries.append({
+                "name": name,
+                "vramBytes": memory_bytes
+            })
+
+    return vram_entries
+
+
+def _find_nvidia_smi():
+    try:
+        subprocess.check_output(
+            ["nvidia-smi", "--version"],
+            text=True,
+            timeout=3,
+            stderr=subprocess.DEVNULL
+        )
+        return "nvidia-smi"
+    except Exception:
+        pass
+
+    program_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
+    if program_files:
+        candidate = os.path.join(
+            program_files,
+            "NVIDIA Corporation",
+            "NVSMI",
+            "nvidia-smi.exe"
+        )
+        if os.path.isfile(candidate):
+            return candidate
+
+    return None
+
+
+def _find_vram_for_gpu(gpu_name, vram_entries):
+    gpu_key = _normalize_gpu_name(gpu_name)
+    if not gpu_key:
+        return None
+
+    for entry in vram_entries:
+        entry_key = _normalize_gpu_name(entry.get("name", ""))
+        if entry_key and (
+            entry_key == gpu_key
+            or entry_key in gpu_key
+            or gpu_key in entry_key
+        ):
+            return entry.get("vramBytes")
+
+    return None
+
+
+def _normalize_gpu_name(name):
+    return "".join(
+        character.lower()
+        for character in str(name)
+        if character.isalnum()
+    )
