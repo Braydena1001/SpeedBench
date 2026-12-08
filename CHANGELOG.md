@@ -1,11 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 ### Added
 
-- A bounded CPU stress test with selectable duration and thread count, progress
+- A CPU Stress Test page with configurable duration and thread count, progress
   reporting, and a Stop control.
+- A System Specs page with an overview of operating system, CPU, memory,
+  motherboard, BIOS, graphics, storage, and network information.
+
+### Changed
+
+- Improved GPU VRAM detection using NVIDIA-SMI and Windows display-adapter
+  registry information, with WMI as a fallback.
+- Updated the app, benchmark submissions, leaderboard requests, and API
+  version to `0.3.0`.
 
 ## v0.2.0
 
