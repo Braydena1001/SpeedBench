@@ -36,7 +36,7 @@ from .models import (
 # =====================================================
 
 APP_NAME = "SpeedBench API"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 
 app = FastAPI(
     title=APP_NAME,

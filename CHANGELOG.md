@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1
+
+### Changed
+
+- Disabled UPX compression in the Windows package to reduce antivirus
+  false-positive risk.
+- Updated the app, benchmark submissions, leaderboard requests, and API
+  version to `0.3.1`.
+
 ## v0.3.0
 
 ### Added

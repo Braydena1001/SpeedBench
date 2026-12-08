@@ -44,7 +44,7 @@ from app.core.api_client import SpeedBenchAPI
 
 class SpeedBench(QMainWindow):
 
-    BENCHMARK_VERSION = "0.3.0"
+    BENCHMARK_VERSION = "0.3.1"
 
     def __init__(self):
         super().__init__()

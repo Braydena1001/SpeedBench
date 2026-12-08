@@ -142,7 +142,7 @@ class SpeedBenchAPI:
         self,
         hardware,
         results,
-        benchmark_version="0.3.0",
+        benchmark_version="0.3.1",
         execution_mode="Single-threaded"
     ):
 
@@ -193,7 +193,7 @@ class SpeedBenchAPI:
         self,
         algorithm,
         dataset_size,
-        benchmark_version="0.3.0",
+        benchmark_version="0.3.1",
         execution_mode="Single-threaded"
     ):
 
