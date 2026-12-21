@@ -113,6 +113,8 @@ class SortingVisualizer(QWidget):
         self.values = []
         self.current_values = []
         self.operations = []
+        self.operation_counts = self.empty_operation_counts()
+        self.played_operation_counts = self.empty_operation_counts()
         self.external_trace_loaded = False
 
         self.current_step = 0
@@ -178,7 +180,10 @@ class SortingVisualizer(QWidget):
         """)
 
         for label in self.findChildren(QLabel):
-            if label is getattr(self, "progress_label", None):
+            if label in (
+                getattr(self, "progress_label", None),
+                getattr(self, "operation_counts_label", None),
+            ):
                 label.setStyleSheet(f"color: {muted}; font-size: 12px;")
             elif label.text() in ("Sorting Visualizer",):
                 label.setStyleSheet(
@@ -204,12 +209,14 @@ class SortingVisualizer(QWidget):
         dataset_size,
         algorithm_name,
         results,
+        input_pattern="random",
     ):
         """Display actual benchmark results alongside the visualization."""
 
         self.benchmark_context = {
             "dataset_size": dataset_size,
             "algorithm_name": algorithm_name,
+            "input_pattern": input_pattern,
             "results": results.copy(),
         }
 
@@ -220,6 +227,7 @@ class SortingVisualizer(QWidget):
 
         lines = [
             f"Dataset: {dataset_size:,} elements",
+            f"Input pattern: {input_pattern}",
             f"Selected algorithm: {algorithm_name}",
             "",
             "Actual benchmark execution times:",
@@ -512,6 +520,9 @@ class SortingVisualizer(QWidget):
             "Quick Sort",
             "Heap Sort",
             "std::sort",
+            "Shell Sort",
+            "Radix Sort",
+            "TimSort",
         ])
 
         self.algorithm_selector.setMinimumWidth(150)
@@ -580,8 +591,20 @@ class SortingVisualizer(QWidget):
             font-size: 12px;
         """)
 
+        self.operation_counts_label = QLabel()
+        self.operation_counts_label.setStyleSheet("""
+            color: #A0A6B5;
+            font-size: 12px;
+        """)
+        self.operation_counts_label.setToolTip(
+            "Counts are based on recorded visualization events. "
+            "Each swap counts as two writes. std::sort traces expose output "
+            "writes, not internal comparisons."
+        )
+
         information_layout.addWidget(self.explanation_label)
         information_layout.addWidget(self.progress_label)
+        information_layout.addWidget(self.operation_counts_label)
 
         main_layout.addWidget(information_frame)
 
@@ -926,6 +949,8 @@ class SortingVisualizer(QWidget):
         self.values = initial_values
         self.current_values = initial_values.copy()
         self.operations = parsed_operations
+        self.operation_counts = self.count_operations(parsed_operations)
+        self.played_operation_counts = self.empty_operation_counts()
         self.current_step = 0
         self.external_trace_loaded = True
         self.trace_algorithm = algorithm_key
@@ -963,6 +988,8 @@ class SortingVisualizer(QWidget):
     def generate_operations(self):
 
         self.operations.clear()
+        self.operation_counts = self.empty_operation_counts()
+        self.played_operation_counts = self.empty_operation_counts()
 
         algorithm = self.algorithm_selector.currentText()
 
@@ -984,9 +1011,24 @@ class SortingVisualizer(QWidget):
 
             self.heap_sort(working)
 
-        else:
+        elif algorithm == "Shell Sort":
+
+            self.shell_sort(working)
+
+        elif algorithm == "Radix Sort":
+
+            self.radix_sort(working)
+
+        elif algorithm == "TimSort":
+
+            self.tim_sort(working)
+
+        elif algorithm == "std::sort":
 
             self.std_sort(working)
+
+        else:
+            raise ValueError(f"Unsupported sorting algorithm: {algorithm}")
 
         self.current_step = 0
 
@@ -1000,9 +1042,10 @@ class SortingVisualizer(QWidget):
         active_indices,
         explanation,
         sorted_indices=None,
+        operation_type="write",
     ):
 
-        self.operations.append({
+        operation = {
             "values": values.copy(),
             "active_indices": active_indices.copy(),
             "sorted_indices": (
@@ -1011,7 +1054,47 @@ class SortingVisualizer(QWidget):
                 else []
             ),
             "explanation": explanation,
-        })
+            "operation_type": operation_type,
+        }
+        self.operations.append(operation)
+        self.adjust_operation_counts(operation, self.operation_counts, 1)
+
+    @staticmethod
+    def empty_operation_counts():
+        return {
+            "comparisons": 0,
+            "swaps": 0,
+            "writes": 0,
+        }
+
+    @staticmethod
+    def adjust_operation_counts(operation, counts, direction):
+        operation_type = operation.get(
+            "operation_type",
+            operation.get("type"),
+        )
+
+        if operation_type in ("comparison", "C"):
+            counts["comparisons"] += direction
+        elif operation_type in ("swap", "S"):
+            indices = operation.get("active_indices")
+            if indices is None:
+                indices = (
+                    operation.get("index_a"),
+                    operation.get("index_b"),
+                )
+            if len(indices) >= 2 and indices[0] != indices[1]:
+                counts["swaps"] += direction
+                counts["writes"] += 2 * direction
+        elif operation_type in ("write", "W"):
+            counts["writes"] += direction
+
+    @classmethod
+    def count_operations(cls, operations):
+        counts = cls.empty_operation_counts()
+        for operation in operations:
+            cls.adjust_operation_counts(operation, counts, 1)
+        return counts
 
     # ---------------------------------------------------------
     # MERGE SORT
@@ -1042,6 +1125,7 @@ class SortingVisualizer(QWidget):
                     values,
                     [start + i, middle + 1 + j],
                     "Merge Sort: comparing two elements.",
+                    operation_type="comparison",
                 )
 
                 if left[i] <= right[j]:
@@ -1128,6 +1212,7 @@ class SortingVisualizer(QWidget):
                 values,
                 [j, high],
                 "Quick Sort: comparing an element against the pivot.",
+                operation_type="comparison",
             )
 
             if values[j] <= pivot:
@@ -1143,6 +1228,7 @@ class SortingVisualizer(QWidget):
                     values,
                     [i, j],
                     "Quick Sort: moving an element into the lower partition.",
+                    operation_type="swap",
                 )
 
         values[i + 1], values[high] = (
@@ -1154,6 +1240,7 @@ class SortingVisualizer(QWidget):
             values,
             [i + 1, high],
             "Quick Sort: placing the pivot into its final position.",
+            operation_type="swap",
         )
 
         return i + 1
@@ -1179,6 +1266,7 @@ class SortingVisualizer(QWidget):
                     values,
                     [root, left],
                     "Heap Sort: comparing a parent with its left child.",
+                    operation_type="comparison",
                 )
 
                 if values[left] > values[largest]:
@@ -1190,6 +1278,7 @@ class SortingVisualizer(QWidget):
                     values,
                     [root, right],
                     "Heap Sort: comparing a parent with its right child.",
+                    operation_type="comparison",
                 )
 
                 if values[right] > values[largest]:
@@ -1206,6 +1295,7 @@ class SortingVisualizer(QWidget):
                     values,
                     [root, largest],
                     "Heap Sort: swapping elements to maintain the heap.",
+                    operation_type="swap",
                 )
 
                 heapify(n, largest)
@@ -1225,9 +1315,262 @@ class SortingVisualizer(QWidget):
                 values,
                 [0, i],
                 "Heap Sort: moving the largest element into its final position.",
+                operation_type="swap",
             )
 
             heapify(i, 0)
+
+    # ---------------------------------------------------------
+    # SHELL SORT
+    # ---------------------------------------------------------
+
+    def shell_sort(self, values):
+
+        gap = len(values) // 2
+
+        while gap > 0:
+
+            for index in range(gap, len(values)):
+
+                value = values[index]
+                position = index
+
+                while position >= gap:
+
+                    self.record_operation(
+                        values,
+                        [position - gap, position],
+                        "Shell Sort: comparing elements separated by the current gap.",
+                        operation_type="comparison",
+                    )
+
+                    if values[position - gap] <= value:
+                        break
+
+                    values[position] = values[position - gap]
+
+                    self.record_operation(
+                        values,
+                        [position],
+                        "Shell Sort: shifting an element within its gap-sorted group.",
+                    )
+
+                    position -= gap
+
+                if position != index:
+
+                    values[position] = value
+
+                    self.record_operation(
+                        values,
+                        [position],
+                        "Shell Sort: inserting an element into its gap-sorted position.",
+                    )
+
+            gap //= 2
+
+    # ---------------------------------------------------------
+    # RADIX SORT
+    # ---------------------------------------------------------
+
+    def radix_sort(self, values):
+
+        if len(values) < 2:
+            return
+
+        minimum = min(values)
+        largest_offset = max(values) - minimum
+        place = 1
+
+        while largest_offset // place > 0:
+
+            buckets = [[] for _ in range(10)]
+
+            for value in values:
+
+                digit = ((value - minimum) // place) % 10
+                buckets[digit].append(value)
+
+            sorted_values = [
+                value
+                for bucket in buckets
+                for value in bucket
+            ]
+
+            for index, value in enumerate(sorted_values):
+
+                if values[index] == value:
+                    continue
+
+                values[index] = value
+
+                self.record_operation(
+                    values,
+                    [index],
+                    f"Radix Sort: placing a value by its base-10 digit at place {place}.",
+                )
+
+            place *= 10
+
+    # ---------------------------------------------------------
+    # TIMSORT
+    # ---------------------------------------------------------
+
+    def tim_sort(self, values):
+
+        min_run = 32
+        runs = []
+        start = 0
+
+        while start < len(values):
+
+            end = start + 1
+            descending = (
+                end < len(values)
+                and values[end] < values[start]
+            )
+
+            if descending:
+                while end < len(values) and values[end] < values[end - 1]:
+                    end += 1
+            else:
+                while end < len(values) and values[end] >= values[end - 1]:
+                    end += 1
+
+            if descending:
+
+                left = start
+                right = end - 1
+
+                while left < right:
+
+                    values[left], values[right] = values[right], values[left]
+
+                    self.record_operation(
+                        values,
+                        [left, right],
+                        "TimSort: reversing a descending run.",
+                        operation_type="swap",
+                    )
+
+                    left += 1
+                    right -= 1
+
+            run_end = min(max(end, start + min_run), len(values))
+
+            for index in range(end, run_end):
+
+                value = values[index]
+                position = index
+
+                while position > start:
+
+                    self.record_operation(
+                        values,
+                        [position - 1, index],
+                        "TimSort: comparing values while extending a run by insertion.",
+                        operation_type="comparison",
+                    )
+
+                    if values[position - 1] <= value:
+                        break
+
+                    values[position] = values[position - 1]
+
+                    self.record_operation(
+                        values,
+                        [position],
+                        "TimSort: shifting a value to extend the sorted run.",
+                    )
+
+                    position -= 1
+
+                if position != index:
+
+                    values[position] = value
+
+                    self.record_operation(
+                        values,
+                        [position],
+                        "TimSort: inserting a value into the extended run.",
+                    )
+
+            runs.append((start, run_end))
+            start = run_end
+
+        while len(runs) > 1:
+
+            merged_runs = []
+
+            for run_index in range(0, len(runs), 2):
+
+                if run_index + 1 == len(runs):
+                    merged_runs.append(runs[run_index])
+                    continue
+
+                left_start, middle = runs[run_index]
+                _, right_end = runs[run_index + 1]
+                left = values[left_start:middle]
+                right = values[middle:right_end]
+                left_index = 0
+                right_index = 0
+                output_index = left_start
+
+                while left_index < len(left) and right_index < len(right):
+
+                    self.record_operation(
+                        values,
+                        [left_start + left_index, middle + right_index],
+                        "TimSort: comparing values while merging sorted runs.",
+                        operation_type="comparison",
+                    )
+
+                    if left[left_index] <= right[right_index]:
+                        value = left[left_index]
+                        left_index += 1
+                    else:
+                        value = right[right_index]
+                        right_index += 1
+
+                    values[output_index] = value
+
+                    self.record_operation(
+                        values,
+                        [output_index],
+                        "TimSort: writing the next value from the merged runs.",
+                    )
+
+                    output_index += 1
+
+                while left_index < len(left):
+
+                    values[output_index] = left[left_index]
+                    left_index += 1
+
+                    self.record_operation(
+                        values,
+                        [output_index],
+                        "TimSort: copying the remaining value from the left run.",
+                    )
+
+                    output_index += 1
+
+                while right_index < len(right):
+
+                    values[output_index] = right[right_index]
+                    right_index += 1
+
+                    self.record_operation(
+                        values,
+                        [output_index],
+                        "TimSort: copying the remaining value from the right run.",
+                    )
+
+                    output_index += 1
+
+                merged_runs.append((left_start, right_end))
+
+            runs = merged_runs
 
     # ---------------------------------------------------------
     # STD::SORT VISUALIZATION STAND-IN
@@ -1389,6 +1732,11 @@ class SortingVisualizer(QWidget):
             self.explanation_label.setText(operation["explanation"])
             self.play_sorting_sound(operation)
 
+        self.adjust_operation_counts(
+            operation,
+            self.played_operation_counts,
+            1,
+        )
         self.update_progress()
 
     def step_backward(self):
@@ -1397,6 +1745,16 @@ class SortingVisualizer(QWidget):
             return
 
         self.current_step -= 1
+        if self.external_trace_loaded:
+            self.played_operation_counts = self.count_operations(
+                self.operations[:self.current_step]
+            )
+        else:
+            self.adjust_operation_counts(
+                self.operations[self.current_step],
+                self.played_operation_counts,
+                -1,
+            )
 
         if self.external_trace_loaded:
 
@@ -1450,6 +1808,7 @@ class SortingVisualizer(QWidget):
         self.stop_playback()
 
         self.current_step = 0
+        self.played_operation_counts = self.empty_operation_counts()
 
         if self.external_trace_loaded:
             self.current_values = self.values.copy()
@@ -1485,6 +1844,17 @@ class SortingVisualizer(QWidget):
 
         self.progress_label.setText(
             f"Step {self.current_step} / {len(self.operations)}"
+        )
+        self.operation_counts_label.setText(
+            "Comparisons: "
+            f"{self.played_operation_counts['comparisons']:,} / "
+            f"{self.operation_counts['comparisons']:,}  |  "
+            "Swaps: "
+            f"{self.played_operation_counts['swaps']:,} / "
+            f"{self.operation_counts['swaps']:,}  |  "
+            "Writes: "
+            f"{self.played_operation_counts['writes']:,} / "
+            f"{self.operation_counts['writes']:,}"
         )
 
     def update_speed(self):

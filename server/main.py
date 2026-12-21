@@ -27,6 +27,7 @@ from .models import (
     BenchmarkSubmissionResponse,
     ALLOWED_ALGORITHMS,
     ALLOWED_DATASET_SIZES,
+    ALLOWED_INPUT_PATTERNS,
     execution_mode_thread_count,
 )
 
@@ -139,6 +140,7 @@ def submit_benchmark(
             total_ram_gb=submission.total_ram_gb,
             benchmark_version=submission.benchmark_version,
             execution_mode=submission.execution_mode,
+            input_pattern=submission.input_pattern,
             submission_date=datetime.now(timezone.utc),
         )
 
@@ -188,6 +190,7 @@ def get_leaderboard(
         min_length=1,
         max_length=50
     ),
+    input_pattern: str = Query(default="random", min_length=1, max_length=30),
     cpu_query: str = Query(default="", max_length=150),
     minimum_cores: int = Query(default=0, ge=0, le=256),
     minimum_ram_gb: float = Query(default=0, ge=0, le=4096),
@@ -215,6 +218,12 @@ def get_leaderboard(
             detail="Unsupported benchmark execution mode."
         )
 
+    if input_pattern not in ALLOWED_INPUT_PATTERNS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported benchmark input pattern."
+        )
+
     rows = (
         database.query(
             BenchmarkSubmission.cpu_name,
@@ -229,6 +238,7 @@ def get_leaderboard(
             BenchmarkMeasurement.dataset_size == dataset_size,
             BenchmarkSubmission.benchmark_version == benchmark_version,
             BenchmarkSubmission.execution_mode == execution_mode,
+            BenchmarkSubmission.input_pattern == input_pattern,
             BenchmarkSubmission.cpu_name.ilike(f"%{cpu_query.strip()}%"),
             BenchmarkSubmission.physical_cores >= minimum_cores,
             BenchmarkSubmission.total_ram_gb >= minimum_ram_gb,
@@ -267,6 +277,7 @@ def get_leaderboard(
         "dataset_size": dataset_size,
         "benchmark_version": benchmark_version,
         "execution_mode": execution_mode,
+        "input_pattern": input_pattern,
         "results": leaderboard,
     }
 
@@ -302,6 +313,7 @@ def get_submission(
         "total_ram_gb": submission.total_ram_gb,
         "benchmark_version": submission.benchmark_version,
         "execution_mode": submission.execution_mode,
+        "input_pattern": submission.input_pattern,
         "submission_date": submission.submission_date,
         "measurements": [
             {

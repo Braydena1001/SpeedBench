@@ -3,6 +3,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
+from app.core.benchmark_patterns import BENCHMARK_INPUT_PATTERN_KEYS
+
 
 class BenchmarkRunner(QObject):
 
@@ -104,7 +106,7 @@ class BenchmarkRunner(QObject):
         self.output += text
         self.output_received.emit(text)
 
-    def start(self, dataset_sizes=None, thread_count=1):
+    def start(self, dataset_sizes=None, thread_count=1, input_pattern="random"):
 
         if self.is_running():
             raise RuntimeError(
@@ -126,6 +128,11 @@ class BenchmarkRunner(QObject):
                 "Thread count must be an integer between 1 and 512."
             )
 
+        if input_pattern not in BENCHMARK_INPUT_PATTERN_KEYS:
+            raise ValueError(
+                f"Unsupported benchmark input pattern: {input_pattern}"
+            )
+
         executable = self.get_executable_path()
 
         if not dataset_sizes:
@@ -140,6 +147,8 @@ class BenchmarkRunner(QObject):
         self.process.setProgram(str(executable))
 
         self.process.setArguments([
+            "--pattern",
+            input_pattern,
             "--threads",
             str(thread_count),
             *[str(size) for size in dataset_sizes]
@@ -285,7 +294,8 @@ class BenchmarkRunner(QObject):
         self,
         algorithm,
         dataset_size,
-        output_path
+        output_path,
+        input_pattern="random",
     ):
 
         if self.is_running() or self.is_stress_running():
@@ -324,6 +334,11 @@ class BenchmarkRunner(QObject):
                 f"Unsupported dataset size: {dataset_size}"
             )
 
+        if input_pattern not in BENCHMARK_INPUT_PATTERN_KEYS:
+            raise ValueError(
+                f"Unsupported benchmark input pattern: {input_pattern}"
+            )
+
         executable = self.get_executable_path()
 
         output_path = Path(output_path).resolve()
@@ -338,7 +353,9 @@ class BenchmarkRunner(QObject):
             "--visualize",
             algorithm,
             str(dataset_size),
-            str(output_path)
+            str(output_path),
+            "--pattern",
+            input_pattern,
         ])
 
         self.visualization_process.start()

@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
 
+from app.core.benchmark_patterns import BENCHMARK_INPUT_PATTERN_KEYS
+
 
 EXPORT_FORMAT = "speedbench-local-results"
 EXPORT_VERSION = 1
@@ -95,6 +97,7 @@ class SpeedBenchDatabase:
                     physical_cores INTEGER NOT NULL DEFAULT 0,
                     total_ram_gb REAL NOT NULL DEFAULT 0,
                     os_name TEXT NOT NULL DEFAULT '',
+                    input_pattern TEXT NOT NULL DEFAULT 'random',
                     legacy_source_id INTEGER UNIQUE
                 )
             """)
@@ -161,6 +164,11 @@ class SpeedBenchDatabase:
                 connection.execute("""
                     ALTER TABLE benchmark_runs
                     ADD COLUMN os_name TEXT NOT NULL DEFAULT ''
+                """)
+            if "input_pattern" not in run_columns:
+                connection.execute("""
+                    ALTER TABLE benchmark_runs
+                    ADD COLUMN input_pattern TEXT NOT NULL DEFAULT 'random'
                 """)
 
     # =================================================
@@ -259,9 +267,15 @@ class SpeedBenchDatabase:
         repetitions=5,
         execution_mode="Single-threaded",
         physical_cores=0,
-        total_ram_gb=0,
-        os_name=""
+        total_ram_gb=0.0,
+        os_name="",
+        input_pattern="random",
     ):
+
+        if input_pattern not in BENCHMARK_INPUT_PATTERN_KEYS:
+            raise ValueError(
+                f"Unsupported benchmark input pattern: {input_pattern}"
+            )
 
         benchmark_date = datetime.now().isoformat(
             timespec="seconds"
@@ -278,9 +292,10 @@ class SpeedBenchDatabase:
                     execution_mode,
                     physical_cores,
                     total_ram_gb,
-                    os_name
+                    os_name,
+                    input_pattern
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 cpu_name,
                 benchmark_date,
@@ -289,7 +304,8 @@ class SpeedBenchDatabase:
                 execution_mode,
                 physical_cores,
                 total_ram_gb,
-                os_name
+                os_name,
+                input_pattern
             ))
 
             run_id = cursor.lastrowid
@@ -331,6 +347,7 @@ class SpeedBenchDatabase:
                     r.cpu_name,
                     r.benchmark_date,
                     r.execution_mode,
+                    r.input_pattern,
                     m.dataset_size,
 
                     MAX(CASE
@@ -402,7 +419,8 @@ class SpeedBenchDatabase:
                     execution_mode,
                     physical_cores,
                     total_ram_gb,
-                    os_name
+                    os_name,
+                    input_pattern
                 FROM benchmark_runs
                 ORDER BY id
             """).fetchall()
@@ -418,7 +436,8 @@ class SpeedBenchDatabase:
                 execution_mode,
                 physical_cores,
                 total_ram_gb,
-                os_name
+                os_name,
+                input_pattern
             ) in runs:
                 measurements = connection.execute("""
                     SELECT dataset_size, algorithm, time_ms
@@ -448,6 +467,7 @@ class SpeedBenchDatabase:
                     "physical_cores": physical_cores,
                     "total_ram_gb": total_ram_gb,
                     "os_name": os_name,
+                    "input_pattern": input_pattern,
                     "annotation": annotation,
                     "measurements": [
                         {
@@ -481,6 +501,7 @@ class SpeedBenchDatabase:
                     r.warmup_runs,
                     r.repetitions,
                     r.execution_mode,
+                    r.input_pattern,
                     m.dataset_size,
                     m.algorithm,
                     m.time_ms
@@ -507,9 +528,10 @@ class SpeedBenchDatabase:
                         execution_mode,
                         physical_cores,
                         total_ram_gb,
-                        os_name
+                        os_name,
+                        input_pattern
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     run["cpu_name"],
                     run["benchmark_date"],
@@ -518,7 +540,8 @@ class SpeedBenchDatabase:
                     run["execution_mode"],
                     run["physical_cores"],
                     run["total_ram_gb"],
-                    run["os_name"]
+                    run["os_name"],
+                    run["input_pattern"]
                 ))
 
                 run_id = cursor.lastrowid
@@ -593,6 +616,7 @@ class SpeedBenchDatabase:
             physical_cores = run.get("physical_cores", 0)
             total_ram_gb = run.get("total_ram_gb", 0)
             os_name = run.get("os_name", "")
+            input_pattern = run.get("input_pattern", "random")
 
             if (
                 not isinstance(annotation, str)
@@ -605,6 +629,8 @@ class SpeedBenchDatabase:
                 or total_ram_gb > 4096
                 or not math.isfinite(float(total_ram_gb))
                 or not isinstance(os_name, str)
+                or not isinstance(input_pattern, str)
+                or input_pattern not in BENCHMARK_INPUT_PATTERN_KEYS
             ):
                 raise ValueError("Benchmark metadata in the file is invalid.")
             annotation = annotation.strip()[:2000]
@@ -681,7 +707,8 @@ class SpeedBenchDatabase:
                 "annotation": annotation,
                 "physical_cores": physical_cores,
                 "total_ram_gb": float(total_ram_gb),
-                "os_name": os_name.strip()[:150]
+                "os_name": os_name.strip()[:150],
+                "input_pattern": input_pattern
             })
 
         return runs
@@ -704,6 +731,7 @@ class SpeedBenchDatabase:
             run["warmup_runs"],
             run["repetitions"],
             run["execution_mode"],
+            run.get("input_pattern", "random"),
             measurements
         )
 
@@ -719,6 +747,7 @@ class SpeedBenchDatabase:
             warmup_runs,
             repetitions,
             execution_mode,
+            input_pattern,
             dataset_size,
             algorithm,
             time_ms
@@ -729,7 +758,8 @@ class SpeedBenchDatabase:
                 benchmark_date,
                 warmup_runs,
                 repetitions,
-                execution_mode
+                execution_mode,
+                input_pattern
             )
             grouped_runs.setdefault(key, []).append(
                 (dataset_size, algorithm, time_ms)
@@ -873,7 +903,8 @@ class SpeedBenchDatabase:
     def get_latest_merge_result(
         self,
         cpu_name,
-        dataset_size=1000000
+        dataset_size=1000000,
+        input_pattern="random",
     ):
 
         with self.connect() as connection:
@@ -890,12 +921,14 @@ class SpeedBenchDatabase:
                     r.cpu_name = ?
                     AND m.dataset_size = ?
                     AND m.algorithm = 'Merge Sort'
+                    AND r.input_pattern = ?
 
                 ORDER BY r.id DESC
                 LIMIT 1
             """, (
                 cpu_name,
-                dataset_size
+                dataset_size,
+                input_pattern
             )).fetchone()
 
             return result[0] if result else None
@@ -903,7 +936,8 @@ class SpeedBenchDatabase:
     def get_best_merge_result(
         self,
         cpu_name,
-        dataset_size=1000000
+        dataset_size=1000000,
+        input_pattern="random",
     ):
 
         with self.connect() as connection:
@@ -920,12 +954,14 @@ class SpeedBenchDatabase:
                     r.cpu_name = ?
                     AND m.dataset_size = ?
                     AND m.algorithm = 'Merge Sort'
+                    AND r.input_pattern = ?
 
                 ORDER BY m.time_ms ASC
                 LIMIT 1
             """, (
                 cpu_name,
-                dataset_size
+                dataset_size,
+                input_pattern
             )).fetchone()
 
             return result[0] if result else None
@@ -941,7 +977,8 @@ class SpeedBenchDatabase:
         execution_mode="Single-threaded",
         cpu_query="",
         minimum_cores=0,
-        minimum_ram_gb=0
+        minimum_ram_gb=0.0,
+        input_pattern="random",
     ):
 
         with self.connect() as connection:
@@ -960,6 +997,7 @@ class SpeedBenchDatabase:
                     m.algorithm = ?
                     AND m.dataset_size = ?
                     AND r.execution_mode = ?
+                    AND r.input_pattern = ?
                     AND r.cpu_name LIKE ?
                     AND r.physical_cores >= ?
                     AND r.total_ram_gb >= ?
@@ -969,6 +1007,7 @@ class SpeedBenchDatabase:
                 algorithm,
                 dataset_size,
                 execution_mode,
+                input_pattern,
                 f"%{cpu_query.strip()}%",
                 minimum_cores,
                 minimum_ram_gb

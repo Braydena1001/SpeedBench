@@ -20,6 +20,17 @@ ENGINE_EXECUTABLE = (
     / "SpeedBenchEngine.exe"
 )
 
+HARDWARE_MONITOR_EXECUTABLE = (
+    PROJECT_FOLDER
+    / "hardware_monitor"
+    / "bin"
+    / "Release"
+    / "net10.0"
+    / "win-x64"
+    / "publish"
+    / "SpeedBenchHardwareMonitor.exe"
+)
+
 
 if not MAIN_SCRIPT.exists():
     raise FileNotFoundError(
@@ -78,6 +89,16 @@ a = Analysis(
         (
             str(ENGINE_EXECUTABLE),
             "engine/build/Release"
+        ),
+        *(
+            [
+                (
+                    str(HARDWARE_MONITOR_EXECUTABLE),
+                    "hardware_monitor",
+                )
+            ]
+            if HARDWARE_MONITOR_EXECUTABLE.exists()
+            else []
         ),
     ],
 

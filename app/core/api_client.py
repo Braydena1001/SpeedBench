@@ -143,7 +143,8 @@ class SpeedBenchAPI:
         hardware,
         results,
         benchmark_version="0.3.1",
-        execution_mode="Single-threaded"
+        execution_mode="Single-threaded",
+        input_pattern="random",
     ):
 
         measurements = []
@@ -165,6 +166,7 @@ class SpeedBenchAPI:
             "total_ram_gb": hardware["total_ram"],
             "benchmark_version": benchmark_version,
             "execution_mode": execution_mode,
+            "input_pattern": input_pattern,
             "measurements": measurements
         }
 
@@ -197,7 +199,8 @@ class SpeedBenchAPI:
         execution_mode="Single-threaded",
         cpu_query="",
         minimum_cores=0,
-        minimum_ram_gb=0
+        minimum_ram_gb=0.0,
+        input_pattern="random",
     ):
 
         try:
@@ -208,6 +211,7 @@ class SpeedBenchAPI:
                     "dataset_size": dataset_size,
                     "benchmark_version": benchmark_version,
                     "execution_mode": execution_mode,
+                    "input_pattern": input_pattern,
                     "cpu_query": cpu_query,
                     "minimum_cores": minimum_cores,
                     "minimum_ram_gb": minimum_ram_gb

@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -932,7 +933,11 @@ double benchmark_sort(
 // DATASET GENERATION
 // =====================================================
 
-Data generate_dataset(int size, unsigned int seed)
+Data generate_dataset(
+    int size,
+    unsigned int seed,
+    const std::string& input_pattern = "random"
+)
 {
     Data values;
 
@@ -947,6 +952,37 @@ Data generate_dataset(int size, unsigned int seed)
 
     for (int i = 0; i < size; ++i)
         values.push_back(distribution(generator));
+
+    if (input_pattern == "sorted" ||
+        input_pattern == "reverse-sorted" ||
+        input_pattern == "nearly-sorted")
+    {
+        std::sort(values.begin(), values.end());
+
+        if (input_pattern == "reverse-sorted")
+        {
+            std::reverse(values.begin(), values.end());
+        }
+        else if (input_pattern == "nearly-sorted" && size > 1)
+        {
+            std::uniform_int_distribution<int> index_distribution(
+                0,
+                size - 1
+            );
+            const int swap_count = std::max(1, size / 100);
+
+            for (int i = 0; i < swap_count; ++i)
+            {
+                const int first = index_distribution(generator);
+                const int second = index_distribution(generator);
+                std::swap(values[first], values[second]);
+            }
+        }
+    }
+    else if (input_pattern != "random")
+    {
+        throw std::invalid_argument("Unsupported input pattern.");
+    }
 
     return values;
 }
@@ -1018,7 +1054,8 @@ bool write_visualization_trace(
 bool run_visualization(
     const std::string& algorithm,
     int dataset_size,
-    const std::string& output_path
+    const std::string& output_path,
+    const std::string& input_pattern
 )
 {
     const int sample_size = 128;
@@ -1045,7 +1082,8 @@ bool run_visualization(
     // Reproduce the deterministic benchmark dataset.
     Data original = generate_dataset(
         dataset_size,
-        12345
+        12345,
+        input_pattern
     );
 
     // Use the first 128 values as a representative sample.
@@ -1219,7 +1257,8 @@ bool run_dataset_benchmark(
     int dataset_size,
     int warmup_runs,
     int repetitions,
-    int thread_count
+    int thread_count,
+    const std::string& input_pattern
 )
 {
     std::cout << "\n";
@@ -1227,11 +1266,14 @@ bool run_dataset_benchmark(
     std::cout << "DATASET SIZE: "
               << dataset_size
               << " NUMBERS\n";
+    std::cout << "INPUT PATTERN: "
+              << input_pattern
+              << "\n";
     std::cout << "====================================\n\n";
 
     std::cout << "Generating dataset...\n";
 
-    Data original = generate_dataset(dataset_size, 12345);
+    Data original = generate_dataset(dataset_size, 12345, input_pattern);
 
     std::cout << "Dataset generated successfully!\n\n";
 
@@ -1527,13 +1569,26 @@ int main(int argc, char* argv[])
 
     if (argc >= 2 && std::string(argv[1]) == "--visualize")
     {
-        if (argc != 5)
+        if (argc != 5 && argc != 7)
         {
             std::cerr
                 << "Usage: SpeedBenchEngine.exe "
-                << "--visualize <algorithm> <dataset_size> <output_file>\n";
+                << "--visualize <algorithm> <dataset_size> <output_file> "
+                << "[--pattern <pattern>]\n";
 
             return 2;
+        }
+
+        std::string input_pattern = "random";
+        if (argc == 7)
+        {
+            if (std::string(argv[5]) != "--pattern")
+            {
+                std::cerr << "Expected --pattern after the output file.\n";
+                return 2;
+            }
+
+            input_pattern = argv[6];
         }
 
         try
@@ -1543,7 +1598,8 @@ int main(int argc, char* argv[])
             bool success = run_visualization(
                 argv[2],
                 dataset_size,
-                argv[4]
+                argv[4],
+                input_pattern
             );
 
             return success ? 0 : 1;
@@ -1621,6 +1677,7 @@ int main(int argc, char* argv[])
     const int warmup_runs = 1;
     const int repetitions = 5;
     int thread_count = 1;
+    std::string input_pattern = "random";
 
     std::vector<int> dataset_sizes;
 
@@ -1659,6 +1716,29 @@ int main(int argc, char* argv[])
             catch (...)
             {
                 std::cerr << "Invalid thread count.\n";
+                return 2;
+            }
+
+            continue;
+        }
+
+        if (argument == "--pattern")
+        {
+            if (i + 1 >= argc)
+            {
+                std::cerr << "Missing input pattern after --pattern.\n";
+                return 2;
+            }
+
+            input_pattern = argv[++i];
+            if (input_pattern != "random" &&
+                input_pattern != "sorted" &&
+                input_pattern != "reverse-sorted" &&
+                input_pattern != "nearly-sorted")
+            {
+                std::cerr
+                    << "Unsupported input pattern: "
+                    << input_pattern << "\n";
                 return 2;
             }
 
@@ -1718,6 +1798,7 @@ int main(int argc, char* argv[])
     std::cout << "Measured repetitions: " << repetitions << "\n";
     std::cout << "Algorithms: 7\n";
     std::cout << "Dataset sizes: " << dataset_sizes.size() << "\n";
+    std::cout << "Input pattern: " << input_pattern << "\n";
     if (thread_count == 1)
         std::cout << "Execution mode: Single-threaded\n";
     else
@@ -1738,7 +1819,8 @@ int main(int argc, char* argv[])
                 size,
                 warmup_runs,
                 repetitions,
-                thread_count
+                thread_count,
+                input_pattern
             );
         }
         catch (const std::exception& error)

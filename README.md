@@ -5,11 +5,33 @@ Multi-threaded runs sort independent portions of each dataset concurrently and
 merge the sorted portions before verifying the result. The selected execution
 mode is recorded in local history; online leaderboard submissions show both single threaded and multi threaded runs.
 
+CPU benchmarks support random, sorted, reverse-sorted, and nearly sorted input.
+Nearly sorted input starts sorted and applies about one percent random swaps.
+Input patterns are recorded in local history and exports, and leaderboard
+results are separated by pattern. The sorting visualizer shows running and
+total comparison, swap, and write counts; `std::sort` only exposes its recorded
+output writes.
+
 The CPU Stress Test page can apply a sustained workload for up to 24 hours or
 run without a time limit using a selected number of CPU threads. Unlimited
 runs continue until stopped manually. It does not monitor temperatures:
 ensure your system is adequately cooled, stay nearby, and stop the test if
 temperatures rise or the system becomes unstable.
+
+The Process Memory page lists up to 20 running processes using the most RAM
+and refreshes while the page is open. Memory usage is reported as resident
+memory (RSS); some protected processes may not be accessible without elevated
+permissions. It also shows each process's share of installed RAM and
+best-effort guesses about common process roles and memory factors. These
+guesses are based on process names and cannot identify the exact cause of an
+application's memory use. Conservative close advice distinguishes optional
+apps from Windows/security processes and unknown processes; the page does not
+close anything.
+
+The Hardware Monitor page displays CPU temperature readings from the bundled
+LibreHardwareMonitor sensor helper. Sensor availability depends on the
+motherboard, Windows sensor drivers, and hardware support. If a reading is
+unavailable, try running SpeedBench as administrator.
 
 I will admit to using AI to help me get started on the project and helping me find errors in my code and finding similar projects to see how others coded it. 
 The online database and leaderboards are on a free trial which is why the online leaderboards will take a minute to load. The app will stop responding, just wait a few seconds and it should load. The server shuts down after 30 seconds of inactivity.

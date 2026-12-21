@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
 )
 
-from PySide6.QtCore import Qt, QSettings, QTimer, QThread, Signal
+from PySide6.QtCore import Qt, QSettings, QTimer, QThread, QProcess, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
@@ -45,7 +45,14 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from app.system.hardware import get_system_info
+from app.system.hardware_monitor import (
+    format_temperature,
+    get_hardware_monitor_executable,
+    parse_hardware_monitor_line,
+)
+from app.system.processes import get_top_processes_by_memory
 from app.core.benchmark import BenchmarkRunner
+from app.core.benchmark_patterns import BENCHMARK_INPUT_PATTERNS
 from app.core.database import SpeedBenchDatabase
 from app.core.api_client import SpeedBenchAPI
 from app.core.settings import get_bool_setting
@@ -179,6 +186,14 @@ class SpeedBench(QMainWindow):
         self.stress_output_buffer = ""
         self.force_quit_requested = False
         self.device_workers = []
+        self.hardware_monitor_output = ""
+        self.hardware_monitor_process = QProcess(self)
+        self.hardware_monitor_process.readyReadStandardOutput.connect(
+            self.read_hardware_monitor_output
+        )
+        self.hardware_monitor_process.readyReadStandardError.connect(
+            self.read_hardware_monitor_error
+        )
 
         # Remember which benchmark the visualization trace belongs to.
         self.pending_visualization_algorithm = None
@@ -241,6 +256,8 @@ class SpeedBench(QMainWindow):
                 self.system_info["cpu_name"]
             )
         )
+        self.current_input_pattern = "random"
+        self.last_benchmark_input_pattern = "random"
 
         self.current_datasets = []
         self.completed_stages = 0
@@ -464,12 +481,14 @@ class SpeedBench(QMainWindow):
         navigation = [
             ("Dashboard", 0),
             ("System Specs", 1),
-            ("Benchmark", 2),
-            ("CPU Stress Test", 3),
-            ("Leaderboards", 4),
-            ("History", 5),
-            ("Visualizer", 6),
-            ("Settings", 7),
+            ("Hardware Monitor", 2),
+            ("Benchmark", 3),
+            ("CPU Stress Test", 4),
+            ("Leaderboards", 5),
+            ("History", 6),
+            ("Visualizer", 7),
+            ("Process Memory", 8),
+            ("Settings", 9),
         ]
 
         self.nav_buttons = []
@@ -504,6 +523,7 @@ class SpeedBench(QMainWindow):
         # Pages
         self.pages.addWidget(self.create_dashboard())
         self.pages.addWidget(self.create_system_specs_page())
+        self.pages.addWidget(self.create_hardware_monitor_page())
         self.pages.addWidget(self.create_benchmark_page())
         self.pages.addWidget(self.create_stress_test_page())
         self.pages.addWidget(self.create_leaderboards_page())
@@ -511,6 +531,7 @@ class SpeedBench(QMainWindow):
 
         self.sorting_visualizer = SortingVisualizer()
         self.pages.addWidget(self.sorting_visualizer)
+        self.pages.addWidget(self.create_process_memory_page())
 
         self.settings_page = BetaAccessSettings(
             self.api,
@@ -588,7 +609,9 @@ class SpeedBench(QMainWindow):
         latest_layout = QVBoxLayout(latest_panel)
         latest_layout.setContentsMargins(18, 18, 18, 18)
 
-        latest_heading = QLabel("Latest 1M Merge Sort (all modes)")
+        latest_heading = QLabel(
+            "Latest 1M Merge Sort (random input, all modes)"
+        )
         latest_heading.setObjectName("Muted")
 
         self.latest_merge_label = QLabel(
@@ -606,7 +629,9 @@ class SpeedBench(QMainWindow):
         best_layout = QVBoxLayout(best_panel)
         best_layout.setContentsMargins(18, 18, 18, 18)
 
-        best_heading = QLabel("Best 1M Merge Sort (all modes)")
+        best_heading = QLabel(
+            "Best 1M Merge Sort (random input, all modes)"
+        )
         best_heading.setObjectName("Muted")
 
         self.best_merge_label = QLabel(
@@ -706,6 +731,10 @@ class SpeedBench(QMainWindow):
 
         self.chart_thread_filter.addItem("All modes", "All modes")
 
+        self.chart_pattern_filter = QComboBox()
+        for pattern, label in BENCHMARK_INPUT_PATTERNS:
+            self.chart_pattern_filter.addItem(label, pattern)
+
         chart_filters.addWidget(QLabel("Algorithm:"))
         chart_filters.addWidget(self.chart_algorithm_filter)
         chart_filters.addSpacing(15)
@@ -714,6 +743,8 @@ class SpeedBench(QMainWindow):
         chart_filters.addSpacing(15)
         chart_filters.addWidget(QLabel("Threads:"))
         chart_filters.addWidget(self.chart_thread_filter)
+        chart_filters.addWidget(QLabel("Input:"))
+        chart_filters.addWidget(self.chart_pattern_filter)
         chart_filters.addStretch()
 
         chart_layout.addLayout(chart_filters)
@@ -746,6 +777,10 @@ class SpeedBench(QMainWindow):
         )
 
         self.chart_thread_filter.currentIndexChanged.connect(
+            self.refresh_performance_chart
+        )
+
+        self.chart_pattern_filter.currentIndexChanged.connect(
             self.refresh_performance_chart
         )
 
@@ -942,6 +977,303 @@ class SpeedBench(QMainWindow):
 
         self.system_specs_table.resizeRowsToContents()
 
+    def create_hardware_monitor_page(self):
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("Hardware Monitor")
+        title.setObjectName("PageTitle")
+        subtitle = QLabel(
+            "Live CPU temperature readings."
+        )
+        subtitle.setObjectName("Muted")
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        controls = QHBoxLayout()
+        self.hardware_monitor_status = QLabel(
+            "Open this page to start live monitoring."
+        )
+        self.hardware_monitor_status.setObjectName("Muted")
+        controls.addWidget(self.hardware_monitor_status)
+        controls.addStretch()
+
+        refresh_button = QPushButton("Refresh")
+        refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_button.clicked.connect(self.refresh_hardware_monitor)
+        controls.addWidget(refresh_button)
+        layout.addLayout(controls)
+
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(12, 12, 12, 12)
+
+        self.hardware_sensor_table = QTableWidget()
+        self.hardware_sensor_table.setColumnCount(3)
+        self.hardware_sensor_table.setHorizontalHeaderLabels([
+            "Hardware",
+            "Temperature Sensor",
+            "Temperature",
+        ])
+        self.hardware_sensor_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.hardware_sensor_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.hardware_sensor_table.setAlternatingRowColors(True)
+        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+        panel_layout.addWidget(self.hardware_sensor_table)
+        layout.addWidget(panel)
+
+        note = QLabel(
+            "Temperature readings depend on LibreHardwareMonitor support "
+            "and Windows sensor access. If a reading is unavailable, try "
+            "running SpeedBench as administrator. Sensor and driver support "
+            "may also vary by system."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+
+        scroll_area.setWidget(page)
+        return scroll_area
+
+    def refresh_hardware_monitor(self):
+        self.stop_hardware_monitor()
+        self.start_hardware_monitor()
+
+    def start_hardware_monitor(self):
+        if (
+            self.hardware_monitor_process.state()
+            != QProcess.ProcessState.NotRunning
+        ):
+            return
+
+        executable = get_hardware_monitor_executable()
+        if executable is None:
+            self.hardware_monitor_status.setText(
+                "Temperature sensor helper is unavailable."
+            )
+            self.hardware_sensor_table.setRowCount(0)
+            return
+
+        self.hardware_monitor_output = ""
+        self.hardware_monitor_process.setProgram(str(executable))
+        self.hardware_monitor_process.setArguments([])
+        self.hardware_monitor_process.start()
+        if self.hardware_monitor_process.waitForStarted(5000):
+            self.hardware_monitor_status.setText(
+                "Live hardware sensor helper running."
+            )
+        else:
+            self.hardware_monitor_status.setText(
+                "Could not start the temperature sensor helper."
+            )
+
+    def stop_hardware_monitor(self):
+        if (
+            self.hardware_monitor_process.state()
+            != QProcess.ProcessState.NotRunning
+        ):
+            self.hardware_monitor_process.terminate()
+            if not self.hardware_monitor_process.waitForFinished(3000):
+                self.hardware_monitor_process.kill()
+                self.hardware_monitor_process.waitForFinished(3000)
+
+    def read_hardware_monitor_output(self):
+        data = bytes(
+            self.hardware_monitor_process.readAllStandardOutput()
+        )
+        text = data.decode(errors="replace")
+        self.hardware_monitor_output += text
+
+        while "\n" in self.hardware_monitor_output:
+            line, self.hardware_monitor_output = (
+                self.hardware_monitor_output.split("\n", 1)
+            )
+            sensors = parse_hardware_monitor_line(line)
+            if sensors is not None:
+                self.update_hardware_sensor_table(sensors)
+
+    def read_hardware_monitor_error(self):
+        data = bytes(
+            self.hardware_monitor_process.readAllStandardError()
+        )
+        text = data.decode(errors="replace").strip()
+        if text:
+            self.hardware_monitor_status.setText(
+                f"Sensor helper: {text}"
+            )
+
+    def update_hardware_sensor_table(self, sensors):
+        self.hardware_sensor_table.setRowCount(len(sensors))
+        for row, sensor in enumerate(sensors):
+            values = [
+                str(sensor.get("hardware", "Unknown")),
+                str(sensor.get("name", "Unknown")),
+                format_temperature(sensor),
+            ]
+            for column, value_text in enumerate(values):
+                item = QTableWidgetItem(value_text)
+                if column == 2:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight
+                        | Qt.AlignmentFlag.AlignVCenter
+                    )
+                self.hardware_sensor_table.setItem(row, column, item)
+        self.hardware_sensor_table.resizeRowsToContents()
+
+    def create_process_memory_page(self):
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("Process Memory")
+        title.setObjectName("PageTitle")
+
+        subtitle = QLabel(
+            "See which running processes are using the most physical RAM."
+        )
+        subtitle.setObjectName("Muted")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        controls = QHBoxLayout()
+        self.process_memory_status = QLabel("Open this page to scan processes.")
+        self.process_memory_status.setObjectName("Muted")
+        controls.addWidget(self.process_memory_status)
+        controls.addStretch()
+
+        refresh_button = QPushButton("Refresh")
+        refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_button.clicked.connect(self.refresh_process_memory)
+        controls.addWidget(refresh_button)
+        layout.addLayout(controls)
+
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(12, 12, 12, 12)
+
+        self.process_memory_table = QTableWidget()
+        self.process_memory_table.setColumnCount(6)
+        self.process_memory_table.setHorizontalHeaderLabels([
+            "Process",
+            "PID",
+            "RAM (MiB)",
+            "RAM (%)",
+            "Likely purpose and common memory factors",
+            "Close advice",
+        ])
+        self.process_memory_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.process_memory_table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            4, QHeaderView.ResizeMode.Stretch
+        )
+        self.process_memory_table.horizontalHeader().setSectionResizeMode(
+            5, QHeaderView.ResizeMode.Stretch
+        )
+        self.process_memory_table.setWordWrap(True)
+        self.process_memory_table.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        panel_layout.addWidget(self.process_memory_table)
+        layout.addWidget(panel)
+
+        note = QLabel(
+            "Uses resident memory (RSS). Purpose and common memory factors "
+            "are best-effort guesses based on the process name, not a "
+            "diagnosis of its internal memory use. Some protected processes "
+            "may not be accessible without elevated permissions. Close "
+            "advice is conservative; this page never closes processes."
+        )
+        note.setObjectName("Muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+
+        self.process_memory_timer = QTimer(self)
+        self.process_memory_timer.setInterval(5000)
+        self.process_memory_timer.timeout.connect(self.refresh_process_memory)
+
+        scroll_area.setWidget(page)
+        return scroll_area
+
+    def refresh_process_memory(self):
+
+        processes, inaccessible_count = get_top_processes_by_memory()
+        self.process_memory_table.setRowCount(len(processes))
+
+        for row, process in enumerate(processes):
+            values = (
+                process["name"],
+                str(process["pid"]),
+                f'{process["memory_bytes"] / (1024 ** 2):,.1f}',
+                f'{process["memory_percent"]:.1f}%',
+                process["description"],
+                process["close_advice"],
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 2:
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight
+                        | Qt.AlignmentFlag.AlignVCenter
+                    )
+                if column in (4, 5):
+                    item.setToolTip(value)
+                self.process_memory_table.setItem(row, column, item)
+
+        status = (
+            f"Showing up to {len(processes)} processes using the most RAM. "
+            "Explanations are estimates."
+        )
+        if inaccessible_count:
+            status += (
+                f" {inaccessible_count} process(es) could not be read "
+                "because access was denied."
+            )
+        self.process_memory_status.setText(status)
+
     def format_bytes(self, byte_count):
         try:
             value = float(byte_count)
@@ -1064,6 +1396,19 @@ class SpeedBench(QMainWindow):
         config_layout.addWidget(
             QLabel("Measurement: Median execution time")
         )
+
+        pattern_selection = QHBoxLayout()
+        pattern_selection.addWidget(QLabel("Input pattern:"))
+        self.input_pattern_selector = QComboBox()
+        for pattern, label in BENCHMARK_INPUT_PATTERNS:
+            self.input_pattern_selector.addItem(label, pattern)
+        self.input_pattern_selector.setToolTip(
+            "All algorithms receive the same reproducible dataset. "
+            "Nearly sorted data starts sorted with about 1% random swaps."
+        )
+        pattern_selection.addWidget(self.input_pattern_selector)
+        pattern_selection.addStretch()
+        config_layout.addLayout(pattern_selection)
 
         thread_selection = QHBoxLayout()
         thread_selection.addWidget(QLabel("Threads:"))
@@ -1925,6 +2270,10 @@ class SpeedBench(QMainWindow):
             return
 
         self.current_datasets = list(dataset_sizes)
+        self.current_input_pattern = str(
+            self.input_pattern_selector.currentData()
+        )
+        self.last_benchmark_input_pattern = self.current_input_pattern
         thread_count = self.thread_count_selector.currentData()
         self.current_thread_count = int(thread_count)
 
@@ -1972,6 +2321,7 @@ class SpeedBench(QMainWindow):
         self.benchmark_page_button.setEnabled(False)
         self.benchmark_page_button.setText("Benchmark Running...")
         self.thread_count_selector.setEnabled(False)
+        self.input_pattern_selector.setEnabled(False)
 
         self.run_button.setEnabled(False)
         self.run_button.setText("Benchmark Running...")
@@ -1980,7 +2330,8 @@ class SpeedBench(QMainWindow):
 
             self.benchmark_runner.start(
                 dataset_sizes,
-                thread_count=self.current_thread_count
+                thread_count=self.current_thread_count,
+                input_pattern=self.current_input_pattern,
             )
             self.benchmark_hang_timer.start(
                 10 * 60 * 1000
@@ -2079,7 +2430,8 @@ class SpeedBench(QMainWindow):
             self.benchmark_runner.generate_visualization_trace(
                 algorithm=algorithm_code,
                 dataset_size=dataset_size,
-                output_path=trace_path
+                output_path=trace_path,
+                input_pattern=self.last_benchmark_input_pattern,
             )
 
         except Exception as error:
@@ -2178,7 +2530,8 @@ class SpeedBench(QMainWindow):
             self.sorting_visualizer.set_benchmark_context(
                 dataset_size=dataset_size,
                 algorithm_name=algorithm_name,
-                results=dataset_results
+                results=dataset_results,
+                input_pattern=self.last_benchmark_input_pattern,
             )
 
         except Exception as error:
@@ -2199,7 +2552,7 @@ class SpeedBench(QMainWindow):
             "Visualization loaded successfully with actual benchmark results."
         )
 
-        self.change_page(5)
+        self.change_page(6)
 
     # =================================================
     # LIVE OUTPUT
@@ -2442,7 +2795,8 @@ class SpeedBench(QMainWindow):
                 total_ram_gb=float(
                     self.system_info.get("total_ram") or 0
                 ),
-                os_name=str(self.system_info.get("os_name") or "")
+                os_name=str(self.system_info.get("os_name") or ""),
+                input_pattern=self.current_input_pattern,
             )
 
         except Exception as error:
@@ -2583,6 +2937,7 @@ class SpeedBench(QMainWindow):
         self.run_button.setEnabled(True)
         self.run_button.setText("Run CPU Benchmark")
         self.thread_count_selector.setEnabled(True)
+        self.input_pattern_selector.setEnabled(True)
 
     def populate_benchmark_results(self, results):
 
@@ -2669,7 +3024,8 @@ class SpeedBench(QMainWindow):
                 benchmark_version=self.BENCHMARK_VERSION,
                 execution_mode=self.get_execution_mode(
                     self.last_benchmark_thread_count
-                )
+                ),
+                input_pattern=self.last_benchmark_input_pattern,
             )
 
             self.last_submission_id = response["submission_id"]
@@ -2759,6 +3115,7 @@ class SpeedBench(QMainWindow):
         algorithm = self.chart_algorithm_filter.currentText()
         dataset_size = self.chart_dataset_filter.currentData()
         execution_mode = self.chart_thread_filter.currentData()
+        input_pattern = str(self.chart_pattern_filter.currentData())
 
         history = self.database.get_all_history()
 
@@ -2770,6 +3127,9 @@ class SpeedBench(QMainWindow):
                 continue
 
             if result["dataset_size"] != dataset_size:
+                continue
+
+            if result["input_pattern"] != input_pattern:
                 continue
 
             if (
@@ -2929,7 +3289,7 @@ class SpeedBench(QMainWindow):
 
             self.chart_status.setText(
                 f"{len(filtered_results)} benchmark session(s) displayed. "
-                f"Latest result: {times[-1]:.4f} ms."
+                f"Latest {input_pattern} input result: {times[-1]:.4f} ms."
             )
 
         self.performance_figure.tight_layout()
@@ -3004,6 +3364,13 @@ class SpeedBench(QMainWindow):
 
         filters_layout.addWidget(QLabel("Dataset:"))
         filters_layout.addWidget(self.dataset_filter)
+        filters_layout.addSpacing(15)
+
+        self.leaderboard_pattern_filter = QComboBox()
+        for pattern, label in BENCHMARK_INPUT_PATTERNS:
+            self.leaderboard_pattern_filter.addItem(label, pattern)
+        filters_layout.addWidget(QLabel("Input:"))
+        filters_layout.addWidget(self.leaderboard_pattern_filter)
         filters_layout.addSpacing(15)
 
         filters_layout.addWidget(QLabel("Benchmark threads:"))
@@ -3122,6 +3489,10 @@ class SpeedBench(QMainWindow):
             self.refresh_leaderboard
         )
 
+        self.leaderboard_pattern_filter.currentIndexChanged.connect(
+            self.refresh_leaderboard
+        )
+
         self.leaderboard_thread_filter.valueChanged.connect(
             self.refresh_leaderboard
         )
@@ -3147,6 +3518,9 @@ class SpeedBench(QMainWindow):
 
         algorithm = self.algorithm_filter.currentText()
         dataset_size = self.dataset_filter.currentData()
+        input_pattern = str(
+            self.leaderboard_pattern_filter.currentData()
+        )
         execution_mode = self.get_execution_mode(
             self.leaderboard_thread_filter.value()
         )
@@ -3174,6 +3548,7 @@ class SpeedBench(QMainWindow):
                 algorithm,
                 dataset_size,
                 execution_mode,
+                input_pattern=input_pattern,
                 cpu_query=cpu_query,
                 minimum_cores=minimum_cores,
                 minimum_ram_gb=minimum_ram_gb
@@ -3208,14 +3583,14 @@ class SpeedBench(QMainWindow):
 
                 self.leaderboard_status.setText(
                     f"{len(results)} processor model(s) found in local "
-                    f"history for {execution_mode}."
+                    f"history for {execution_mode} and {input_pattern} input."
                 )
 
             else:
 
                 self.leaderboard_status.setText(
                     "No local benchmark results are available for this "
-                    f"{execution_mode} selection yet."
+                    f"{execution_mode} and {input_pattern} input selection yet."
                 )
 
             return
@@ -3235,6 +3610,7 @@ class SpeedBench(QMainWindow):
                 algorithm=algorithm,
                 dataset_size=dataset_size,
                 benchmark_version=self.BENCHMARK_VERSION,
+                input_pattern=input_pattern,
                 execution_mode=execution_mode,
                 cpu_query=cpu_query,
                 minimum_cores=minimum_cores,
@@ -3272,7 +3648,7 @@ class SpeedBench(QMainWindow):
 
                 self.leaderboard_status.setText(
                     f"{len(results)} processor model(s) found online. "
-                    f"Showing {execution_mode} results. "
+                    f"Showing {execution_mode} {input_pattern} input results. "
                     "Lower benchmark times receive higher rankings."
                 )
 
@@ -3280,7 +3656,8 @@ class SpeedBench(QMainWindow):
 
                 self.leaderboard_status.setText(
                     "The online server is connected, but no results "
-                    f"are available for this {execution_mode} selection."
+                    f"are available for this {execution_mode} and "
+                    f"{input_pattern} input selection."
                 )
 
         except Exception as error:
@@ -3405,12 +3782,13 @@ class SpeedBench(QMainWindow):
         layout.addWidget(subtitle)
 
         self.history_table = QTableWidget()
-        self.history_table.setColumnCount(11)
+        self.history_table.setColumnCount(13)
 
         self.history_table.setHorizontalHeaderLabels([
             "Date",
             "Processor",
             "Dataset",
+            "Input Pattern",
             "Execution Mode",
             "Merge Sort",
             "Quick Sort",
@@ -3493,6 +3871,10 @@ class SpeedBench(QMainWindow):
                 result["benchmark_date"].replace("T", " "),
                 result["cpu_name"],
                 dataset_label,
+                dict(BENCHMARK_INPUT_PATTERNS).get(
+                    result["input_pattern"],
+                    result["input_pattern"],
+                ),
                 result["execution_mode"],
                 self.format_time(result["merge_sort_ms"]),
                 self.format_time(result["quick_sort_ms"]),
@@ -3809,6 +4191,16 @@ class SpeedBench(QMainWindow):
     def change_page(self, index):
 
         self.pages.setCurrentIndex(index)
+        if index == 8:
+            self.refresh_process_memory()
+            self.process_memory_timer.start()
+        else:
+            self.process_memory_timer.stop()
+
+        if index == 2:
+            self.start_hardware_monitor()
+        else:
+            self.stop_hardware_monitor()
 
         for i, button in enumerate(self.nav_buttons):
 
@@ -3827,14 +4219,15 @@ class SpeedBench(QMainWindow):
         if index == 1:
             self.refresh_system_specs()
 
-        if index == 4:
+        if index == 5:
             self.refresh_leaderboard()
 
-        if index == 5:
+        if index == 6:
             self.refresh_history()
 
     def closeEvent(self, event):
 
+        self.stop_hardware_monitor()
         close_to_tray = get_bool_setting(
             self.settings_store,
             "tray/close_to_tray"

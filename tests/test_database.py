@@ -35,7 +35,8 @@ class BenchmarkHistoryTransferTests(unittest.TestCase):
                 execution_mode="Single-threaded",
                 physical_cores=8,
                 total_ram_gb=32,
-                os_name="Example OS"
+                os_name="Example OS",
+                input_pattern="reverse-sorted",
             )
             source.set_annotation(run_id, "New BIOS profile")
             exported = source.export_history()
@@ -50,10 +51,77 @@ class BenchmarkHistoryTransferTests(unittest.TestCase):
             leaderboard = target.get_leaderboard(
                 "std::sort",
                 100000,
-                "Single-threaded"
+                "Single-threaded",
+                input_pattern="reverse-sorted",
             )
+            history = target.get_all_history()
             self.assertEqual(leaderboard[0]["cpu_name"], "Example CPU")
             self.assertEqual(leaderboard[0]["test_count"], 1)
+            self.assertEqual(history[0]["input_pattern"], "reverse-sorted")
+
+    def test_local_leaderboard_separates_input_patterns(self):
+        with tempfile.TemporaryDirectory() as local_app_data:
+            database = self.create_database(local_app_data)
+            for pattern, time_ms in (
+                ("random", 10.0),
+                ("sorted", 20.0),
+            ):
+                database.save_benchmark_run(
+                    cpu_name="Example CPU",
+                    results={100000: {"Merge Sort": time_ms}},
+                    input_pattern=pattern,
+                )
+
+            sorted_results = database.get_leaderboard(
+                "Merge Sort",
+                100000,
+                input_pattern="sorted",
+            )
+
+        self.assertEqual(len(sorted_results), 1)
+        self.assertEqual(sorted_results[0]["median_time"], 20.0)
+
+    def test_old_benchmark_runs_migrate_to_random_pattern(self):
+        with tempfile.TemporaryDirectory() as local_app_data:
+            database = SpeedBenchDatabase.__new__(SpeedBenchDatabase)
+            database.database_path = Path(local_app_data) / "speedbench.db"
+            with database.connect() as connection:
+                connection.execute("""
+                    CREATE TABLE benchmark_runs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        cpu_name TEXT NOT NULL,
+                        benchmark_date TEXT NOT NULL,
+                        warmup_runs INTEGER NOT NULL,
+                        repetitions INTEGER NOT NULL,
+                        execution_mode TEXT NOT NULL,
+                        legacy_source_id INTEGER UNIQUE
+                    )
+                """)
+                connection.execute("""
+                    INSERT INTO benchmark_runs (
+                        cpu_name,
+                        benchmark_date,
+                        warmup_runs,
+                        repetitions,
+                        execution_mode
+                    )
+                    VALUES (
+                        'Example CPU',
+                        '2026-01-01',
+                        1,
+                        5,
+                        'Single-threaded'
+                    )
+                """)
+
+            database.create_tables()
+
+            with database.connect() as connection:
+                input_pattern = connection.execute(
+                    "SELECT input_pattern FROM benchmark_runs WHERE id = 1"
+                ).fetchone()[0]
+
+        self.assertEqual(input_pattern, "random")
 
     def test_invalid_export_does_not_import_any_runs(self):
         valid_run = {

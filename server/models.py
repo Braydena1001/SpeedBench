@@ -30,6 +30,13 @@ ALLOWED_ALGORITHMS = {
     "TimSort",
 }
 
+ALLOWED_INPUT_PATTERNS = {
+    "random",
+    "sorted",
+    "reverse-sorted",
+    "nearly-sorted",
+}
+
 SINGLE_THREAD_MODE = "Single-threaded"
 
 
@@ -132,6 +139,12 @@ class BenchmarkSubmissionInput(BaseModel):
         max_length=50
     )
 
+    input_pattern: str = Field(
+        default="random",
+        min_length=1,
+        max_length=30
+    )
+
     measurements: list[MeasurementInput] = Field(
         min_length=4,
         max_length=21
@@ -167,6 +180,17 @@ class BenchmarkSubmissionInput(BaseModel):
 
         if execution_mode_thread_count(value) is None:
             raise ValueError("Unsupported benchmark execution mode")
+
+        return value
+
+    @field_validator("input_pattern")
+    @classmethod
+    def validate_input_pattern(cls, value):
+
+        value = value.strip()
+
+        if value not in ALLOWED_INPUT_PATTERNS:
+            raise ValueError("Unsupported benchmark input pattern")
 
         return value
 

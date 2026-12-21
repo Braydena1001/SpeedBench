@@ -10,6 +10,8 @@ from sqlalchemy import (
     Float,
     DateTime,
     ForeignKey,
+    inspect,
+    text,
 )
 from sqlalchemy.orm import (
     declarative_base,
@@ -89,6 +91,12 @@ class BenchmarkSubmission(Base):
         default="Single-threaded"
     )
 
+    input_pattern = Column(
+        String,
+        nullable=False,
+        default="random"
+    )
+
     submission_date = Column(
         DateTime,
         nullable=False
@@ -128,6 +136,17 @@ class BenchmarkMeasurement(Base):
 def initialize_database():
 
     Base.metadata.create_all(bind=engine)
+    columns = {
+        column["name"]
+        for column in inspect(engine).get_columns("benchmark_submissions")
+    }
+
+    if "input_pattern" not in columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE benchmark_submissions "
+                "ADD COLUMN input_pattern VARCHAR NOT NULL DEFAULT 'random'"
+            ))
 
     print("SpeedBench online database initialized!")
     print(f"Database type: {engine.dialect.name}")
