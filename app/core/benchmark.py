@@ -202,12 +202,13 @@ class BenchmarkRunner(QObject):
                 "A CPU stress test is already running."
             )
 
-        if (
-            not isinstance(duration_seconds, int)
-            or not 1 <= duration_seconds <= 300
+        if duration_seconds is not None and (
+            type(duration_seconds) is not int
+            or not 1 <= duration_seconds <= 86400
         ):
             raise ValueError(
-                "Stress-test duration must be between 1 and 300 seconds."
+                "Stress-test duration must be unlimited or between "
+                "1 and 86400 seconds."
             )
 
         if not isinstance(thread_count, int) or not 1 <= thread_count <= 512:
@@ -220,7 +221,7 @@ class BenchmarkRunner(QObject):
         self.stress_process.setProgram(str(executable))
         self.stress_process.setArguments([
             "--stress",
-            str(duration_seconds),
+            "unlimited" if duration_seconds is None else str(duration_seconds),
             str(thread_count)
         ])
         self.stress_process.start()

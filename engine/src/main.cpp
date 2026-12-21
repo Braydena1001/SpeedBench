@@ -624,6 +624,118 @@ void standard_sort(Data& values)
     std::sort(values.begin(), values.end());
 }
 
+void shell_sort(Data& values, int left, int right)
+{
+    for (int gap = (right - left) / 2; gap > 0; gap /= 2)
+    {
+        for (int i = left + gap; i < right; ++i)
+        {
+            int value = values[i];
+            int j = i;
+
+            for (; j >= left + gap && values[j - gap] > value; j -= gap)
+                values[j] = values[j - gap];
+
+            values[j] = value;
+        }
+    }
+}
+
+void radix_sort(Data& values, int left, int right)
+{
+    if (right - left < 2)
+        return;
+
+    const int shift_count = 32;
+    std::vector<unsigned int> output(right - left);
+
+    for (int shift = 0; shift < shift_count; ++shift)
+    {
+        if (shift % 8 != 0)
+            continue;
+
+        std::vector<int> counts(256, 0);
+
+        for (int i = left; i < right; ++i)
+        {
+            unsigned int value = static_cast<unsigned int>(values[i]) ^ 0x80000000u;
+            ++counts[(value >> shift) & 0xFFu];
+        }
+
+        int total = 0;
+        for (int& count : counts)
+        {
+            int old_count = count;
+            count = total;
+            total += old_count;
+        }
+
+        for (int i = left; i < right; ++i)
+        {
+            unsigned int value = static_cast<unsigned int>(values[i]) ^ 0x80000000u;
+            output[counts[(value >> shift) & 0xFFu]++] = value ^ 0x80000000u;
+        }
+
+        for (int i = left; i < right; ++i)
+            values[i] = static_cast<int>(output[i - left]);
+    }
+}
+
+void tim_sort(Data& values, int left, int right)
+{
+    const int run_size = 64;
+
+    for (int start = left; start < right; start += run_size)
+    {
+        int finish = std::min(start + run_size, right);
+        for (int i = start + 1; i < finish; ++i)
+        {
+            int value = values[i];
+            int j = i - 1;
+
+            while (j >= start && values[j] > value)
+            {
+                values[j + 1] = values[j];
+                --j;
+            }
+
+            values[j + 1] = value;
+        }
+    }
+
+    Data temp(right - left);
+
+    for (int size = run_size; size < right - left; size *= 2)
+    {
+        for (int start = left; start < right; start += 2 * size)
+        {
+            int middle = std::min(start + size, right);
+            int finish = std::min(start + 2 * size, right);
+
+            int i = start;
+            int j = middle;
+            int k = 0;
+
+            while (i < middle && j < finish)
+            {
+                if (values[i] <= values[j])
+                    temp[k++] = values[i++];
+                else
+                    temp[k++] = values[j++];
+            }
+
+            while (i < middle)
+                temp[k++] = values[i++];
+
+            while (j < finish)
+                temp[k++] = values[j++];
+
+            for (int p = start; p < finish; ++p)
+                values[p] = temp[p - start];
+        }
+    }
+}
+
 // =====================================================
 // VALIDATION
 // =====================================================
@@ -1221,6 +1333,66 @@ bool run_dataset_benchmark(
     if (std_time < 0)
         success = false;
 
+    // Shell Sort
+    std::cout << "Running Shell Sort...\n";
+
+    double shell_time = benchmark_sort(
+        original,
+        warmup_runs,
+        repetitions,
+        thread_count,
+        [](Data& values, Data&, int left, int right)
+        {
+            shell_sort(values, left, right);
+        }
+    );
+
+    std::cout << "Shell Sort median: "
+              << shell_time << " ms\n\n";
+
+    if (shell_time < 0)
+        success = false;
+
+    // Radix Sort
+    std::cout << "Running Radix Sort...\n";
+
+    double radix_time = benchmark_sort(
+        original,
+        warmup_runs,
+        repetitions,
+        thread_count,
+        [](Data& values, Data&, int left, int right)
+        {
+            radix_sort(values, left, right);
+        }
+    );
+
+    std::cout << "Radix Sort median: "
+              << radix_time << " ms\n\n";
+
+    if (radix_time < 0)
+        success = false;
+
+    // TimSort
+    std::cout << "Running TimSort...\n";
+
+    double timsort_time = benchmark_sort(
+        original,
+        warmup_runs,
+        repetitions,
+        thread_count,
+        [](Data& values, Data&, int left, int right)
+        {
+            tim_sort(values, left, right);
+        }
+    );
+
+    std::cout << "TimSort median: "
+              << timsort_time << " ms\n\n";
+
+    if (timsort_time < 0)
+        success = false;
+
     // =================================================
     // FULL DATASET OPERATION ANALYSIS
     // =================================================
@@ -1240,6 +1412,8 @@ bool run_dataset_benchmark(
 
     std::cout << "\nstd::sort operation counts: unavailable "
                  "(standard library internals are not exposed).\n";
+    std::cout << "Shell Sort, Radix Sort, and TimSort operation "
+                 "counts: unavailable.\n";
 
     // Summary
     std::cout << "------------------------------------\n";
@@ -1253,6 +1427,9 @@ bool run_dataset_benchmark(
     std::cout << "Quick Sort: " << quick_time << " ms\n";
     std::cout << "Heap Sort:  " << heap_time << " ms\n";
     std::cout << "std::sort:  " << std_time << " ms\n";
+    std::cout << "Shell Sort: " << shell_time << " ms\n";
+    std::cout << "Radix Sort: " << radix_time << " ms\n";
+    std::cout << "TimSort:    " << timsort_time << " ms\n";
 
     if (success)
         std::cout << "\nAll algorithms passed verification.\n";
@@ -1280,7 +1457,10 @@ int run_cpu_stress_test(int duration_seconds, int thread_count)
                     0x9E3779B97F4A7C15ULL
                     ^ static_cast<uint64_t>(worker + 1);
 
-                while (Clock::now() < deadline)
+                while (
+                    duration_seconds == 0
+                    || Clock::now() < deadline
+                )
                 {
                     for (int operation = 0; operation < 64; ++operation)
                     {
@@ -1303,7 +1483,11 @@ int run_cpu_stress_test(int duration_seconds, int thread_count)
         throw;
     }
 
-    for (int elapsed = 1; elapsed <= duration_seconds; ++elapsed)
+    for (
+        int elapsed = 1;
+        duration_seconds == 0 || elapsed <= duration_seconds;
+        ++elapsed
+    )
     {
         std::this_thread::sleep_until(
             started + std::chrono::seconds(elapsed)
@@ -1381,21 +1565,28 @@ int main(int argc, char* argv[])
         {
             std::cerr
                 << "Usage: SpeedBenchEngine.exe "
-                << "--stress <duration_seconds> <thread_count>\n";
+                << "--stress <duration_seconds|unlimited> <thread_count>\n";
 
             return 2;
         }
 
         try
         {
-            const int duration_seconds = std::stoi(argv[2]);
+            const std::string duration_argument = argv[2];
+            const int duration_seconds =
+                duration_argument == "unlimited"
+                    ? 0
+                    : std::stoi(duration_argument);
             const int thread_count = std::stoi(argv[3]);
 
-            if (duration_seconds < 1 || duration_seconds > 300)
+            if (
+                (duration_argument != "unlimited"
+                    && (duration_seconds < 1 || duration_seconds > 86400))
+            )
             {
                 std::cerr
-                    << "Stress-test duration must be between "
-                    << "1 and 300 seconds.\n";
+                    << "Stress-test duration must be unlimited or between "
+                    << "1 and 86400 seconds.\n";
 
                 return 2;
             }
@@ -1525,7 +1716,7 @@ int main(int argc, char* argv[])
     std::cout << "\nBenchmark configuration:\n";
     std::cout << "Warm-up runs: " << warmup_runs << "\n";
     std::cout << "Measured repetitions: " << repetitions << "\n";
-    std::cout << "Algorithms: 4\n";
+    std::cout << "Algorithms: 7\n";
     std::cout << "Dataset sizes: " << dataset_sizes.size() << "\n";
     if (thread_count == 1)
         std::cout << "Execution mode: Single-threaded\n";

@@ -188,6 +188,9 @@ def get_leaderboard(
         min_length=1,
         max_length=50
     ),
+    cpu_query: str = Query(default="", max_length=150),
+    minimum_cores: int = Query(default=0, ge=0, le=256),
+    minimum_ram_gb: float = Query(default=0, ge=0, le=4096),
     database: Session = Depends(get_database)
 ):
 
@@ -226,6 +229,9 @@ def get_leaderboard(
             BenchmarkMeasurement.dataset_size == dataset_size,
             BenchmarkSubmission.benchmark_version == benchmark_version,
             BenchmarkSubmission.execution_mode == execution_mode,
+            BenchmarkSubmission.cpu_name.ilike(f"%{cpu_query.strip()}%"),
+            BenchmarkSubmission.physical_cores >= minimum_cores,
+            BenchmarkSubmission.total_ram_gb >= minimum_ram_gb,
         )
         .all()
     )

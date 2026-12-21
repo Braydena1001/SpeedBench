@@ -53,6 +53,12 @@ if not ENGINE_EXECUTABLE.exists():
     keyring_hiddenimports,
 ) = collect_all("keyring")
 
+(
+    pyopencl_datas,
+    pyopencl_binaries,
+    pyopencl_hiddenimports,
+) = collect_all("pyopencl")
+
 
 # =================================================
 # ANALYZE APPLICATION
@@ -68,6 +74,7 @@ a = Analysis(
     binaries=[
         *matplotlib_binaries,
         *keyring_binaries,
+        *pyopencl_binaries,
         (
             str(ENGINE_EXECUTABLE),
             "engine/build/Release"
@@ -77,11 +84,13 @@ a = Analysis(
     datas=[
         *matplotlib_datas,
         *keyring_datas,
+        *pyopencl_datas,
     ],
 
     hiddenimports=[
         *matplotlib_hiddenimports,
         *keyring_hiddenimports,
+        *pyopencl_hiddenimports,
 
         "matplotlib.backends.backend_qtagg",
 

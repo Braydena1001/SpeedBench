@@ -5,10 +5,32 @@ Multi-threaded runs sort independent portions of each dataset concurrently and
 merge the sorted portions before verifying the result. The selected execution
 mode is recorded in local history; online leaderboard submissions show both single threaded and multi threaded runs.
 
-The CPU Stress Test page can apply a sustained workload for 1 to 300 seconds
-using a selected number of CPU threads. It does not monitor temperatures:
+The CPU Stress Test page can apply a sustained workload for up to 24 hours or
+run without a time limit using a selected number of CPU threads. Unlimited
+runs continue until stopped manually. It does not monitor temperatures:
 ensure your system is adequately cooled, stay nearby, and stop the test if
 temperatures rise or the system becomes unstable.
 
 I will admit to using AI to help me get started on the project and helping me find errors in my code and finding similar projects to see how others coded it. 
 The online database and leaderboards are on a free trial which is why the online leaderboards will take a minute to load. The app will stop responding, just wait a few seconds and it should load. The server shuts down after 30 seconds of inactivity.
+
+The Local leaderboard lets you export and import your complete benchmark
+history as a SpeedBench JSON file. Importing the same file more than once
+skips runs already present in local history.
+
+The CPU leaderboard can be filtered by processor name, minimum physical-core
+count, and minimum installed memory. Local results record those hardware
+details for new runs; older history without hardware metadata will not match
+nonzero minimums.
+
+The CPU Benchmark page also includes GPU compute and storage tests. GPU tests
+use OpenCL and require a working OpenCL driver for the GPU. PyOpenCL is
+included in the application dependencies and packaged builds.
+Storage tests write a temporary random-data file (16-512 MiB) to a folder you
+select, flush it to disk, measure sequential reads, and remove the file when
+complete. Read speeds may be affected by the operating-system file cache.
+
+Settings include Dark, Light, Midnight, Ocean, Forest, Sunset, Dracula, Nord,
+Rose, Solarized, and Terminal themes, as well as large interface text,
+high-contrast colors, and reduced visualizer motion. These preferences are
+saved between app launches.

@@ -25,6 +25,9 @@ ALLOWED_ALGORITHMS = {
     "Quick Sort",
     "Heap Sort",
     "std::sort",
+    "Shell Sort",
+    "Radix Sort",
+    "TimSort",
 }
 
 SINGLE_THREAD_MODE = "Single-threaded"
@@ -131,7 +134,7 @@ class BenchmarkSubmissionInput(BaseModel):
 
     measurements: list[MeasurementInput] = Field(
         min_length=4,
-        max_length=12
+        max_length=21
     )
 
     @field_validator("cpu_name")
@@ -194,7 +197,7 @@ class BenchmarkSubmissionInput(BaseModel):
         if len(measurement_keys) != len(set(measurement_keys)):
             raise ValueError("Duplicate benchmark measurements found")
 
-        # Every selected dataset must contain all four algorithms.
+        # Every selected dataset must contain all supported algorithms.
         datasets = {
             item.dataset_size
             for item in self.measurements

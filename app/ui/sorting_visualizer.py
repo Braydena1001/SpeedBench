@@ -18,8 +18,10 @@ from PySide6.QtWidgets import (
     QFrame,
 )
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, QSettings
 from PySide6.QtGui import QPainter, QColor
+
+from app.core.settings import get_bool_setting
 
 try:
     from PySide6.QtMultimedia import QSoundEffect
@@ -36,8 +38,13 @@ class SortingCanvas(QWidget):
         self.values = []
         self.active_indices = []
         self.sorted_indices = []
+        self.background_color = "#171A21"
 
         self.setMinimumHeight(350)
+
+    def set_theme(self, background_color):
+        self.background_color = background_color
+        self.update()
 
     def set_data(self, values, active_indices=None, sorted_indices=None):
 
@@ -52,7 +59,7 @@ class SortingCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        painter.fillRect(self.rect(), QColor("#171A21"))
+        painter.fillRect(self.rect(), QColor(self.background_color))
 
         if not self.values:
             painter.end()
@@ -124,6 +131,69 @@ class SortingVisualizer(QWidget):
 
         self.setup_ui()
         self.generate_dataset()
+
+    def apply_theme(self, palette):
+
+        window = palette["window"]
+        panel = palette["panel"]
+        input_bg = palette["input"]
+        border = palette["border"]
+        text = palette["text"]
+        muted = palette["muted"]
+        accent = palette["accent"]
+        accent_hover = palette["accent_hover"]
+        hover = palette["hover"]
+
+        self.setStyleSheet(f"""
+            QLabel {{
+                color: {text};
+            }}
+            QFrame {{
+                background-color: {panel};
+                border: 1px solid {border};
+                border-radius: 8px;
+            }}
+            QComboBox {{
+                background-color: {input_bg};
+                border: 1px solid {border};
+                border-radius: 5px;
+                padding: 7px;
+                color: {text};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {input_bg};
+                selection-background-color: {accent};
+                color: {text};
+            }}
+            QPushButton {{
+                background-color: {input_bg};
+                color: {text};
+                border: none;
+                border-radius: 5px;
+                padding: 8px 14px;
+            }}
+            QPushButton:hover {{
+                background-color: {hover};
+            }}
+        """)
+
+        for label in self.findChildren(QLabel):
+            if label is getattr(self, "progress_label", None):
+                label.setStyleSheet(f"color: {muted}; font-size: 12px;")
+            elif label.text() in ("Sorting Visualizer",):
+                label.setStyleSheet(
+                    f"font-size: 28px; font-weight: bold; color: {text};"
+                )
+            elif label.text() in (
+                "Generate a dataset to begin.",
+                "Explore how different sorting algorithms organize data.",
+            ):
+                label.setStyleSheet(f"color: {muted}; font-size: 13px;")
+            else:
+                label.setStyleSheet(f"color: {text};")
+
+        self.canvas.set_theme(window)
+        self.update_speed()
 
     # ---------------------------------------------------------
     # BENCHMARK CONTEXT
@@ -1427,6 +1497,13 @@ class SortingVisualizer(QWidget):
 
         # Higher slider values mean faster playback.
         interval = 510 - (speed * 5)
+        settings_store = QSettings("SpeedBench", "SpeedBench")
+        reduce_motion = get_bool_setting(
+            settings_store,
+            "accessibility/reduce_motion"
+        )
+        if reduce_motion:
+            interval = max(interval, 500)
 
         self.timer.setInterval(
             max(10, interval)

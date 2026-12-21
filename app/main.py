@@ -1,8 +1,10 @@
 
+import json
 import sys
 import re
 import math
 import tempfile
+import statistics
 from pathlib import Path
 from datetime import datetime
 
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
     QLabel,
     QPushButton,
+    QFileDialog,
     QVBoxLayout,
     QHBoxLayout,
     QFrame,
@@ -29,9 +32,14 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QSpinBox,
     QTextEdit,
+    QInputDialog,
+    QLineEdit,
+    QDoubleSpinBox,
 )
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSettings, QTimer, QThread, Signal
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -40,11 +48,115 @@ from app.system.hardware import get_system_info
 from app.core.benchmark import BenchmarkRunner
 from app.core.database import SpeedBenchDatabase
 from app.core.api_client import SpeedBenchAPI
+from app.core.settings import get_bool_setting
+from app.core.device_benchmarks import (
+    GPUBackendUnavailable,
+    get_gpu_devices,
+    run_gpu_benchmark,
+    run_storage_benchmark,
+)
+
+
+class DeviceBenchmarkWorker(QThread):
+
+    completed = Signal(str, object)
+    failed = Signal(str, str)
+
+    def __init__(self, benchmark_type, benchmark, parent=None):
+        super().__init__(parent)
+        self.benchmark_type = benchmark_type
+        self.benchmark = benchmark
+
+    def run(self):
+        try:
+            result = self.benchmark()
+            self.completed.emit(self.benchmark_type, result)
+        except Exception as error:
+            self.failed.emit(self.benchmark_type, str(error))
 
 
 class SpeedBench(QMainWindow):
 
     BENCHMARK_VERSION = "0.3.1"
+    THEMES = {
+        "Dark": {
+            "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",
+            "input": "#242832", "border": "#292D36", "hover": "#343A48",
+            "text": "#E8EAF0", "muted": "#9299A8", "accent": "#315BEA",
+            "accent_hover": "#416CFB", "chart": "#191C23", "grid": "#343A48",
+            "title": "#FFFFFF", "code": "#0C0E12",
+        },
+        "Light": {
+            "window": "#F4F6FA", "sidebar": "#FFFFFF", "panel": "#FFFFFF",
+            "input": "#FFFFFF", "border": "#DDE2EA", "hover": "#DDE3EE",
+            "text": "#1E2430", "muted": "#697386", "accent": "#315BEA",
+            "accent_hover": "#416CFB", "chart": "#FFFFFF", "grid": "#CCD3DF",
+            "title": "#171A21", "code": "#FFFFFF",
+        },
+        "Midnight": {
+            "window": "#090B18", "sidebar": "#11142A", "panel": "#15182E",
+            "input": "#20243D", "border": "#292E50", "hover": "#30365C",
+            "text": "#ECEEFF", "muted": "#A6ABD0", "accent": "#7C6CF2",
+            "accent_hover": "#9586FF", "chart": "#15182E", "grid": "#30365C",
+            "title": "#FFFFFF", "code": "#090B18",
+        },
+        "Ocean": {
+            "window": "#07151A", "sidebar": "#0C2027", "panel": "#102831",
+            "input": "#173842", "border": "#1D4652", "hover": "#235460",
+            "text": "#E7F7F5", "muted": "#9BC3C3", "accent": "#18A999",
+            "accent_hover": "#23C7B3", "chart": "#102831", "grid": "#235460",
+            "title": "#F3FFFD", "code": "#07151A",
+        },
+        "Forest": {
+            "window": "#0D1711", "sidebar": "#122018", "panel": "#172920",
+            "input": "#20382A", "border": "#294A35", "hover": "#315740",
+            "text": "#EDF7EF", "muted": "#A2BAA8", "accent": "#4BA36A",
+            "accent_hover": "#61C382", "chart": "#172920", "grid": "#315740",
+            "title": "#F5FFF7", "code": "#0D1711",
+        },
+        "Sunset": {
+            "window": "#1A1118", "sidebar": "#24151F", "panel": "#2D1A27",
+            "input": "#412737", "border": "#563548", "hover": "#654052",
+            "text": "#FFF1F5", "muted": "#CFAABC", "accent": "#C45B73",
+            "accent_hover": "#E1788E", "chart": "#2D1A27", "grid": "#654052",
+            "title": "#FFF7F9", "code": "#1A1118",
+        },
+        "Dracula": {
+            "window": "#1E1F29", "sidebar": "#282A36", "panel": "#282A36",
+            "input": "#343746", "border": "#44475A", "hover": "#44475A",
+            "text": "#F8F8F2", "muted": "#C6C8D1", "accent": "#BD93F9",
+            "accent_hover": "#D6ACFF", "chart": "#282A36", "grid": "#44475A",
+            "title": "#F8F8F2", "code": "#191A21",
+        },
+        "Nord": {
+            "window": "#2E3440", "sidebar": "#3B4252", "panel": "#3B4252",
+            "input": "#434C5E", "border": "#4C566A", "hover": "#4C566A",
+            "text": "#ECEFF4", "muted": "#D8DEE9", "accent": "#88C0D0",
+            "accent_hover": "#8FBCBB", "chart": "#3B4252", "grid": "#4C566A",
+            "title": "#ECEFF4", "code": "#2E3440",
+        },
+        "Rose": {
+            "window": "#21151D", "sidebar": "#2B1B26", "panel": "#32202C",
+            "input": "#432A3A", "border": "#59384D", "hover": "#67415A",
+            "text": "#FFF0F6", "muted": "#D3AFC1", "accent": "#E879A9",
+            "accent_hover": "#F49BC1", "chart": "#32202C", "grid": "#67415A",
+            "title": "#FFF7FA", "code": "#1A1017",
+        },
+        "Solarized": {
+            "window": "#FDF6E3", "sidebar": "#EEE8D5", "panel": "#EEE8D5",
+            "input": "#FDF6E3", "border": "#D6CEBA", "hover": "#E3DCC9",
+            "text": "#073642", "muted": "#586E75", "accent": "#268BD2",
+            "accent_hover": "#1B6FA8", "chart": "#EEE8D5", "grid": "#C9C1AD",
+            "title": "#002B36", "code": "#FDF6E3",
+        },
+        "Terminal": {
+            "window": "#000000", "sidebar": "#050805", "panel": "#080D08",
+            "input": "#101810", "border": "#275C2B", "hover": "#18351B",
+            "text": "#D8FFD8", "muted": "#80C980", "accent": "#008F11",
+            "accent_hover": "#00B51A", "chart": "#080D08", "grid": "#275C2B",
+            "title": "#8AFF8A", "code": "#000000",
+        },
+    }
 
     def __init__(self):
         super().__init__()
@@ -65,6 +177,8 @@ class SpeedBench(QMainWindow):
         self.stress_duration_seconds = 60
         self.stress_stop_requested = False
         self.stress_output_buffer = ""
+        self.force_quit_requested = False
+        self.device_workers = []
 
         # Remember which benchmark the visualization trace belongs to.
         self.pending_visualization_algorithm = None
@@ -72,6 +186,14 @@ class SpeedBench(QMainWindow):
 
         self.benchmark_runner.process.finished.connect(
             self.benchmark_finished
+        )
+        self.benchmark_runner.process.errorOccurred.connect(
+            self.benchmark_process_error
+        )
+        self.benchmark_hang_timer = QTimer(self)
+        self.benchmark_hang_timer.setSingleShot(True)
+        self.benchmark_hang_timer.timeout.connect(
+            self.benchmark_process_hang
         )
 
         self.benchmark_runner.output_received.connect(
@@ -100,7 +222,10 @@ class SpeedBench(QMainWindow):
             "Merge Sort",
             "Quick Sort",
             "Heap Sort",
-            "std::sort"
+            "std::sort",
+            "Shell Sort",
+            "Radix Sort",
+            "TimSort",
         ]
 
         self.test_count = self.database.get_result_count()
@@ -127,7 +252,15 @@ class SpeedBench(QMainWindow):
         self.resize(1250, 820)
         self.setMinimumSize(1000, 650)
 
-        self.setStyleSheet("""
+        self.settings_store = QSettings("SpeedBench", "SpeedBench")
+        stored_theme = self.settings_store.value("appearance/theme", "Dark")
+        stored_theme = str(stored_theme)
+        self.current_theme = (
+            stored_theme if stored_theme in self.THEMES else "Dark"
+        )
+        self.current_palette = dict(self.THEMES[self.current_theme])
+
+        self.dark_stylesheet = """
             QMainWindow {
                 background-color: #111318;
             }
@@ -301,7 +434,8 @@ class SpeedBench(QMainWindow):
                 width: 18px;
                 height: 18px;
             }
-        """)
+        """
+        self.setStyleSheet(self.dark_stylesheet)
 
         # Main container
         central = QWidget()
@@ -378,12 +512,20 @@ class SpeedBench(QMainWindow):
         self.sorting_visualizer = SortingVisualizer()
         self.pages.addWidget(self.sorting_visualizer)
 
-        self.pages.addWidget(BetaAccessSettings(self.api))
+        self.settings_page = BetaAccessSettings(
+            self.api,
+            theme=self.current_theme,
+            theme_callback=self.apply_theme
+        )
+        self.pages.addWidget(self.settings_page)
 
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.pages)
 
         self.change_page(0)
+
+        self.apply_theme(self.current_theme)
+        self.setup_tray()
 
     # =================================================
     # DASHBOARD
@@ -884,7 +1026,7 @@ class SpeedBench(QMainWindow):
             selection_layout.addWidget(checkbox)
 
         selection_note = QLabel(
-            "All four algorithms will run on each selected dataset."
+            "All seven algorithms will run on each selected dataset."
         )
         selection_note.setObjectName("Muted")
 
@@ -905,7 +1047,10 @@ class SpeedBench(QMainWindow):
         config_layout.addWidget(config_heading)
 
         config_layout.addWidget(
-            QLabel("Sorting algorithms: Merge Sort, Quick Sort, Heap Sort, std::sort")
+            QLabel(
+                "Sorting algorithms: Merge Sort, Quick Sort, Heap Sort, "
+                "std::sort, Shell Sort, Radix Sort, TimSort"
+            )
         )
 
         config_layout.addWidget(
@@ -949,6 +1094,82 @@ class SpeedBench(QMainWindow):
         )
 
         layout.addWidget(config_panel)
+
+        device_panel = QFrame()
+        device_panel.setObjectName("Panel")
+        device_layout = QVBoxLayout(device_panel)
+        device_layout.setContentsMargins(22, 20, 22, 20)
+        device_layout.setSpacing(12)
+
+        device_heading = QLabel("GPU AND STORAGE BENCHMARKS")
+        device_heading.setObjectName("Muted")
+        device_layout.addWidget(device_heading)
+
+        gpu_controls = QHBoxLayout()
+        self.gpu_device_selector = QComboBox()
+        self.gpu_device_selector.setMinimumWidth(280)
+        self.gpu_device_selector.setPlaceholderText("Discover GPU devices")
+
+        self.discover_gpu_button = QPushButton("Discover GPUs")
+        self.discover_gpu_button.clicked.connect(self.discover_gpus)
+        self.run_gpu_button = QPushButton("Run GPU Compute Test")
+        self.run_gpu_button.clicked.connect(self.start_gpu_benchmark)
+
+        gpu_controls.addWidget(QLabel("GPU:"))
+        gpu_controls.addWidget(self.gpu_device_selector)
+        gpu_controls.addWidget(self.discover_gpu_button)
+        gpu_controls.addWidget(self.run_gpu_button)
+        device_layout.addLayout(gpu_controls)
+
+        storage_controls = QHBoxLayout()
+        self.storage_directory_input = QLineEdit(str(Path.home()))
+        self.storage_directory_input.setReadOnly(True)
+        self.storage_directory_input.setPlaceholderText(
+            "Choose a drive folder for a temporary test file"
+        )
+        self.storage_directory_button = QPushButton("Choose Drive Folder")
+        self.storage_directory_button.clicked.connect(
+            self.choose_storage_directory
+        )
+        self.storage_size_selector = QSpinBox()
+        self.storage_size_selector.setRange(16, 512)
+        self.storage_size_selector.setValue(64)
+        self.storage_size_selector.setSuffix(" MiB")
+        self.run_storage_button = QPushButton("Run Storage Test")
+        self.run_storage_button.clicked.connect(
+            self.start_storage_benchmark
+        )
+
+        storage_controls.addWidget(QLabel("Storage:"))
+        storage_controls.addWidget(self.storage_directory_input, 1)
+        storage_controls.addWidget(self.storage_directory_button)
+        storage_controls.addWidget(self.storage_size_selector)
+        storage_controls.addWidget(self.run_storage_button)
+        device_layout.addLayout(storage_controls)
+
+        self.device_benchmark_status = QLabel(
+            "GPU testing needs PyOpenCL and an installed OpenCL GPU driver. "
+            "Storage testing uses and removes a temporary file."
+        )
+        self.device_benchmark_status.setObjectName("Muted")
+        self.device_benchmark_status.setWordWrap(True)
+        device_layout.addWidget(self.device_benchmark_status)
+
+        self.device_benchmark_table = QTableWidget()
+        self.device_benchmark_table.setColumnCount(5)
+        self.device_benchmark_table.setHorizontalHeaderLabels([
+            "Date", "Device", "Test", "Result", "Drive / Details"
+        ])
+        self.device_benchmark_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.device_benchmark_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.device_benchmark_table.setMaximumHeight(180)
+        device_layout.addWidget(self.device_benchmark_table)
+        layout.addWidget(device_panel)
+        self.refresh_device_benchmark_history()
 
         # Status panel
         status_panel = QFrame()
@@ -1166,7 +1387,8 @@ class SpeedBench(QMainWindow):
         title.setObjectName("PageTitle")
 
         subtitle = QLabel(
-            "Apply a sustained CPU workload for a limited time."
+            "Run a sustained CPU workload for a chosen duration or until "
+            "you stop it."
         )
         subtitle.setObjectName("Muted")
 
@@ -1178,7 +1400,8 @@ class SpeedBench(QMainWindow):
             "Use it only with adequate cooling, stay nearby, and stop if "
             "temperatures become high, fans behave abnormally, or the system "
             "becomes unstable. SpeedBench does not monitor CPU temperature. "
-            "Runs are limited to 5 minutes."
+            "Timed tests are limited to 24 hours; unlimited tests continue "
+            "until you press Stop."
         )
         warning.setWordWrap(True)
         warning.setStyleSheet(
@@ -1204,15 +1427,23 @@ class SpeedBench(QMainWindow):
         config_layout.addWidget(config_heading)
 
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("Duration:"))
+        controls.addWidget(QLabel("Duration (max 24 hours):"))
 
         self.stress_duration_selector = QSpinBox()
-        self.stress_duration_selector.setRange(1, 300)
+        self.stress_duration_selector.setRange(1, 86400)
+        self.stress_duration_selector.setToolTip(
+            "Set a timed run from 1 second up to 24 hours."
+        )
         self.stress_duration_selector.setValue(
             self.stress_duration_seconds
         )
         self.stress_duration_selector.setSuffix(" seconds")
         controls.addWidget(self.stress_duration_selector)
+        self.stress_unlimited_checkbox = QCheckBox("Unlimited")
+        self.stress_unlimited_checkbox.toggled.connect(
+            self.update_stress_duration_controls
+        )
+        controls.addWidget(self.stress_unlimited_checkbox)
         controls.addSpacing(20)
         controls.addWidget(QLabel("CPU threads:"))
 
@@ -1253,7 +1484,7 @@ class SpeedBench(QMainWindow):
         self.stress_progress.setFormat("%v / %m sec")
 
         self.stress_duration_selector.valueChanged.connect(
-            self.stress_progress.setMaximum
+            self.update_stress_duration_controls
         )
 
         status_layout.addWidget(status_heading)
@@ -1287,6 +1518,23 @@ class SpeedBench(QMainWindow):
     # BENCHMARK START
     # =================================================
 
+    def update_stress_duration_controls(self):
+
+        unlimited = self.stress_unlimited_checkbox.isChecked()
+        self.stress_duration_selector.setEnabled(not unlimited)
+
+        if unlimited:
+            if self.benchmark_runner.is_stress_running():
+                self.stress_progress.setRange(0, 0)
+            else:
+                self.stress_progress.setRange(0, 100)
+                self.stress_progress.setValue(0)
+            self.stress_progress.setFormat("Unlimited")
+        else:
+            duration = self.stress_duration_selector.value()
+            self.stress_progress.setRange(0, duration)
+            self.stress_progress.setFormat("%v / %m sec")
+
     def start_stress_test(self):
 
         if self.benchmark_runner.is_running():
@@ -1308,20 +1556,28 @@ class SpeedBench(QMainWindow):
             return
 
         self.stress_duration_seconds = (
-            self.stress_duration_selector.value()
+            None
+            if self.stress_unlimited_checkbox.isChecked()
+            else self.stress_duration_selector.value()
         )
         thread_count = int(
             self.stress_thread_selector.currentData()
         )
         self.stress_stop_requested = False
         self.stress_output_buffer = ""
-        self.stress_progress.setRange(
-            0,
-            self.stress_duration_seconds
-        )
+        if self.stress_duration_seconds is None:
+            self.stress_progress.setRange(0, 0)
+            self.stress_progress.setFormat("Unlimited")
+        else:
+            self.stress_progress.setRange(
+                0,
+                self.stress_duration_seconds
+            )
+            self.stress_progress.setFormat("%v / %m sec")
         self.stress_progress.setValue(0)
         self.stress_status_label.setText("Starting...")
         self.stress_duration_selector.setEnabled(False)
+        self.stress_unlimited_checkbox.setEnabled(False)
         self.stress_thread_selector.setEnabled(False)
         self.stress_start_button.setEnabled(False)
         self.stress_start_button.setText("Stress Test Running...")
@@ -1374,8 +1630,13 @@ class SpeedBench(QMainWindow):
 
             self.stress_progress.setValue(elapsed)
             self.stress_status_label.setText(
-                f"Running — {elapsed} / "
-                f"{self.stress_duration_seconds} seconds"
+                "Running — elapsed "
+                f"{self.format_duration(elapsed)}"
+                if self.stress_duration_seconds is None
+                else (
+                    f"Running — {self.format_duration(elapsed)} / "
+                    f"{self.format_duration(self.stress_duration_seconds)}"
+                )
             )
 
     def handle_stress_finished(self, success, exit_code):
@@ -1388,12 +1649,22 @@ class SpeedBench(QMainWindow):
             return
 
         if success:
-            self.stress_progress.setValue(
-                self.stress_duration_seconds
-            )
-            self.stress_status_label.setText(
-                f"Completed — {self.stress_duration_seconds} seconds"
-            )
+            if self.stress_duration_seconds is None:
+                self.stress_status_label.setText(
+                    "Completed — unlimited run ended"
+                )
+            else:
+                self.stress_progress.setRange(
+                    0,
+                    self.stress_duration_seconds
+                )
+                self.stress_progress.setValue(
+                    self.stress_duration_seconds
+                )
+                self.stress_status_label.setText(
+                    "Completed — "
+                    f"{self.format_duration(self.stress_duration_seconds)}"
+                )
             return
 
         self.stress_status_label.setText("Failed")
@@ -1405,11 +1676,207 @@ class SpeedBench(QMainWindow):
 
     def reset_stress_controls(self):
 
-        self.stress_duration_selector.setEnabled(True)
+        self.stress_duration_selector.setEnabled(
+            not self.stress_unlimited_checkbox.isChecked()
+        )
+        self.stress_unlimited_checkbox.setEnabled(True)
         self.stress_thread_selector.setEnabled(True)
         self.stress_start_button.setEnabled(True)
         self.stress_start_button.setText("Start CPU Stress Test")
         self.stress_stop_button.setEnabled(False)
+        self.update_stress_duration_controls()
+
+    @staticmethod
+    def format_duration(duration_seconds):
+
+        hours, remainder = divmod(duration_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours:
+            return f"{hours:02}:{minutes:02}:{seconds:02}"
+        return f"{minutes:02}:{seconds:02}"
+
+    def discover_gpus(self):
+
+        self.discover_gpu_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            "Looking for OpenCL GPU devices..."
+        )
+        QApplication.processEvents()
+
+        try:
+            devices = get_gpu_devices()
+        except GPUBackendUnavailable as error:
+            self.device_benchmark_status.setText(str(error))
+            self.discover_gpu_button.setEnabled(True)
+            return
+
+        self.gpu_device_selector.clear()
+        for gpu in devices:
+            self.gpu_device_selector.addItem(
+                f'{gpu["vendor"]} {gpu["name"]} '
+                f'({gpu["memory_bytes"] / (1024 ** 3):.1f} GiB)',
+                gpu["device"]
+            )
+
+        self.discover_gpu_button.setEnabled(True)
+        if devices:
+            self.device_benchmark_status.setText(
+                f"Found {len(devices)} OpenCL GPU device(s)."
+            )
+        else:
+            self.device_benchmark_status.setText(
+                "No OpenCL GPU found. Install PyOpenCL and your GPU "
+                "vendor's OpenCL driver to enable GPU tests."
+            )
+
+    def choose_storage_directory(self):
+
+        directory = QFileDialog.getExistingDirectory(
+            self,
+            "Choose a drive folder to test",
+            self.storage_directory_input.text()
+        )
+        if directory:
+            self.storage_directory_input.setText(directory)
+
+    def start_gpu_benchmark(self):
+
+        device = self.gpu_device_selector.currentData()
+        if device is None:
+            QMessageBox.information(
+                self,
+                "No GPU Selected",
+                "Discover and select an OpenCL GPU first."
+            )
+            return
+
+        self.run_gpu_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            "Running GPU compute benchmark..."
+        )
+        self.start_device_benchmark(
+            "GPU",
+            lambda: run_gpu_benchmark(device)
+        )
+
+    def start_storage_benchmark(self):
+
+        directory = self.storage_directory_input.text().strip()
+        size_mib = self.storage_size_selector.value()
+        self.run_storage_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            f"Running {size_mib} MiB storage benchmark in {directory}..."
+        )
+        self.start_device_benchmark(
+            "Storage",
+            lambda: run_storage_benchmark(directory, size_mib)
+        )
+
+    def start_device_benchmark(self, benchmark_type, benchmark):
+
+        worker = DeviceBenchmarkWorker(benchmark_type, benchmark, self)
+        worker.completed.connect(self.device_benchmark_completed)
+        worker.failed.connect(self.device_benchmark_failed)
+        worker.finished.connect(
+            lambda current=worker: self.cleanup_device_worker(current)
+        )
+        self.device_workers.append(worker)
+        worker.start()
+
+    def cleanup_device_worker(self, worker):
+
+        if worker in self.device_workers:
+            self.device_workers.remove(worker)
+        worker.deleteLater()
+
+    def device_benchmark_completed(self, benchmark_type, result):
+
+        if benchmark_type == "GPU":
+            device_name = result["device_name"]
+            location = ""
+            self.database.save_device_benchmark(
+                device_type="GPU",
+                device_name=device_name,
+                location=location,
+                metric_one_name="GFLOPS",
+                metric_one_value=result["gflops"],
+                metric_two_name="Duration (ms)",
+                metric_two_value=result["duration_ms"],
+                details=(
+                    f'{result["item_count"]:,} work items, '
+                    f'{result["rounds"]} FMA rounds'
+                )
+            )
+            self.device_benchmark_status.setText(
+                f'{device_name}: {result["gflops"]:.2f} GFLOPS '
+                f'({result["duration_ms"]:.2f} ms)'
+            )
+            self.run_gpu_button.setEnabled(True)
+        else:
+            directory = result["directory"]
+            device_name = Path(directory).anchor or directory
+            self.database.save_device_benchmark(
+                device_type="Storage",
+                device_name=device_name,
+                location=directory,
+                metric_one_name="Write MiB/s",
+                metric_one_value=result["write_mib_s"],
+                metric_two_name="Read MiB/s",
+                metric_two_value=result["read_mib_s"],
+                details=f'{result["size_mib"]} MiB temporary file'
+            )
+            self.device_benchmark_status.setText(
+                f'{directory}: write {result["write_mib_s"]:.1f} MiB/s, '
+                f'read {result["read_mib_s"]:.1f} MiB/s. '
+                "Temporary test file removed."
+            )
+            self.run_storage_button.setEnabled(True)
+
+        self.refresh_device_benchmark_history()
+
+    def device_benchmark_failed(self, benchmark_type, message):
+
+        if benchmark_type == "GPU":
+            self.run_gpu_button.setEnabled(True)
+        else:
+            self.run_storage_button.setEnabled(True)
+        self.device_benchmark_status.setText(
+            f"{benchmark_type} benchmark failed: {message}"
+        )
+        QMessageBox.warning(
+            self,
+            f"{benchmark_type} Benchmark Failed",
+            message
+        )
+
+    def refresh_device_benchmark_history(self):
+
+        results = self.database.get_device_benchmarks()[:10]
+        self.device_benchmark_table.setRowCount(len(results))
+        for row, result in enumerate(results):
+            date = result["benchmark_date"].replace("T", " ")
+            metric_one = (
+                f'{result["metric_one_value"]:.2f} '
+                f'{result["metric_one_name"]}'
+            )
+            if result["metric_two_name"]:
+                metric_one += (
+                    f' | {result["metric_two_value"]:.2f} '
+                    f'{result["metric_two_name"]}'
+                )
+            values = [
+                date,
+                result["device_name"],
+                result["device_type"],
+                metric_one,
+                result["location"] or result["details"]
+            ]
+            for column, value in enumerate(values):
+                self.device_benchmark_table.setItem(
+                    row,
+                    column,
+                    QTableWidgetItem(str(value))
+                )
 
     def run_all_benchmarks(self):
 
@@ -1514,6 +1981,9 @@ class SpeedBench(QMainWindow):
             self.benchmark_runner.start(
                 dataset_sizes,
                 thread_count=self.current_thread_count
+            )
+            self.benchmark_hang_timer.start(
+                10 * 60 * 1000
             )
 
         except Exception as error:
@@ -1758,7 +2228,7 @@ class SpeedBench(QMainWindow):
             self.current_dataset = int(dataset_match[-1])
 
         algorithm_match = re.findall(
-            r"Running (Merge Sort|Quick Sort|Heap Sort|std::sort)\.\.\.",
+            r"Running (Merge Sort|Quick Sort|Heap Sort|std::sort|Shell Sort|Radix Sort|TimSort)\.\.\.",
             combined
         )
 
@@ -1795,7 +2265,96 @@ class SpeedBench(QMainWindow):
     # BENCHMARK COMPLETION
     # =================================================
 
+    def check_benchmark_regressions(self, results, completed_run_id):
+
+        enabled = get_bool_setting(
+            self.settings_store,
+            "alerts/regression_enabled",
+            True
+        )
+        if not enabled:
+            return
+
+        threshold = int(
+            self.settings_store.value("alerts/regression_percent", 10)
+        ) / 100.0
+
+        history = self.database.get_all_history()
+        execution_mode = self.get_execution_mode(
+            self.current_thread_count
+        )
+        regressions = []
+
+        for dataset_size, algorithms in results.items():
+            for algorithm, current_time in algorithms.items():
+                column = self.get_algorithm_column(algorithm)
+                prior_times = []
+
+                for row in history:
+                    if (
+                        row["run_id"] != completed_run_id
+                        and row["cpu_name"] == self.system_info["cpu_name"]
+                        and row["dataset_size"] == dataset_size
+                        and row["execution_mode"] == execution_mode
+                        and row.get(column) is not None
+                    ):
+                        prior_times.append(float(row[column]))
+
+                if len(prior_times) < 2:
+                    continue
+
+                baseline = statistics.median(prior_times[-5:])
+                if baseline <= 0:
+                    continue
+
+                increase = (current_time - baseline) / baseline
+                if increase >= threshold:
+                    regressions.append(
+                        f"{algorithm} / {dataset_size:,}: "
+                        f"{increase * 100:.1f}% slower "
+                        f"({current_time:.3f} ms vs {baseline:.3f} ms)"
+                    )
+
+        if regressions:
+            QMessageBox.warning(
+                self,
+                "Benchmark Regression Detected",
+                "The following results are slower than their recent baseline:\n\n"
+                + "\n".join(regressions[:8])
+            )
+
+    def benchmark_process_error(self, error):
+
+        if error == self.benchmark_runner.process.ProcessError.Crashed:
+            self.benchmark_hang_timer.stop()
+            QMessageBox.critical(
+                self,
+                "Benchmark Engine Crashed",
+                "The benchmark engine crashed. No partial results "
+                "were saved."
+            )
+
+    def benchmark_process_hang(self):
+
+        if not self.benchmark_runner.is_running():
+            return
+
+        self.benchmark_runner.process.kill()
+        self.reset_benchmark_controls()
+        self.benchmark_status.setText("Failed")
+        self.benchmark_stage.setText(
+            "The benchmark engine exceeded the 10-minute timeout."
+        )
+        QMessageBox.critical(
+            self,
+            "Benchmark Hang Detected",
+            "The benchmark engine stopped responding and was terminated "
+            "after 10 minutes. No partial results were saved."
+        )
+
     def benchmark_finished(self, exit_code, exit_status):
+
+        self.benchmark_hang_timer.stop()
 
         self.benchmark_runner.read_output()
         self.benchmark_runner.read_error()
@@ -1803,6 +2362,22 @@ class SpeedBench(QMainWindow):
         self.reset_benchmark_controls()
 
         output = self.benchmark_runner.output
+
+        if (
+            exit_status
+            == self.benchmark_runner.process.ExitStatus.CrashExit
+        ):
+            self.benchmark_status.setText("Failed")
+            self.benchmark_stage.setText(
+                "The benchmark engine crashed."
+            )
+            QMessageBox.critical(
+                self,
+                "Benchmark Engine Crashed",
+                "The benchmark engine crashed and no partial results "
+                "were saved."
+            )
+            return
 
         if exit_code != 0:
 
@@ -1853,14 +2428,21 @@ class SpeedBench(QMainWindow):
 
         try:
 
-            self.database.save_benchmark_run(
+            completed_run_id = self.database.save_benchmark_run(
                 cpu_name=self.system_info["cpu_name"],
                 results=results,
                 warmup_runs=1,
                 repetitions=5,
                 execution_mode=self.get_execution_mode(
                     self.current_thread_count
-                )
+                ),
+                physical_cores=int(
+                    self.system_info.get("physical_cores") or 0
+                ),
+                total_ram_gb=float(
+                    self.system_info.get("total_ram") or 0
+                ),
+                os_name=str(self.system_info.get("os_name") or "")
             )
 
         except Exception as error:
@@ -1874,6 +2456,11 @@ class SpeedBench(QMainWindow):
             )
 
             return
+
+        self.check_benchmark_regressions(
+            results,
+            completed_run_id
+        )
 
         # Keep the completed results available for online submission
         self.last_benchmark_results = results
@@ -1980,7 +2567,7 @@ class SpeedBench(QMainWindow):
         QMessageBox.information(
             self,
             "Benchmark Complete",
-            f"{len(self.current_datasets) * 4} measurements "
+            f"{len(self.current_datasets) * len(self.algorithms)} measurements "
             "were saved successfully!\n\n"
             "You can now upload these results to the online leaderboard."
         )
@@ -2211,23 +2798,37 @@ class SpeedBench(QMainWindow):
         self.performance_figure.clear()
 
         axes = self.performance_figure.add_subplot(111)
-        axes.set_facecolor("#191C23")
+        palette = getattr(
+            self,
+            "current_palette",
+            self.THEMES.get(
+                getattr(self, "current_theme", "Dark"),
+                self.THEMES["Dark"]
+            )
+        )
+        chart_background = palette["chart"]
+        chart_text = palette["muted"]
+        chart_grid = palette["grid"]
+        chart_title = palette["title"]
+
+        self.performance_figure.patch.set_facecolor(chart_background)
+        axes.set_facecolor(chart_background)
 
         axes.tick_params(
-            colors="#9299A8",
+            colors=chart_text,
             labelsize=9
         )
 
-        axes.xaxis.label.set_color("#9299A8")
-        axes.yaxis.label.set_color("#9299A8")
-        axes.title.set_color("#FFFFFF")
+        axes.xaxis.label.set_color(chart_text)
+        axes.yaxis.label.set_color(chart_text)
+        axes.title.set_color(chart_title)
 
         for spine in axes.spines.values():
-            spine.set_color("#343A48")
+            spine.set_color(chart_grid)
 
         axes.grid(
             True,
-            color="#343A48",
+            color=chart_grid,
             linestyle="--",
             linewidth=0.6,
             alpha=0.7
@@ -2239,7 +2840,7 @@ class SpeedBench(QMainWindow):
                 0.5,
                 0.5,
                 "No benchmark history available",
-                color="#9299A8",
+                color=chart_text,
                 fontsize=13,
                 ha="center",
                 va="center",
@@ -2341,7 +2942,10 @@ class SpeedBench(QMainWindow):
             "Merge Sort": "merge_sort_ms",
             "Quick Sort": "quick_sort_ms",
             "Heap Sort": "heap_sort_ms",
-            "std::sort": "std_sort_ms"
+            "std::sort": "std_sort_ms",
+            "Shell Sort": "shell_sort_ms",
+            "Radix Sort": "radix_sort_ms",
+            "TimSort": "timsort_ms"
         }
 
         return columns[algorithm]
@@ -2408,8 +3012,63 @@ class SpeedBench(QMainWindow):
 
         layout.addLayout(filters_layout)
 
+        hardware_filters = QHBoxLayout()
+        self.leaderboard_cpu_filter = QLineEdit()
+        self.leaderboard_cpu_filter.setPlaceholderText(
+            "Filter CPU name"
+        )
+        self.leaderboard_cpu_filter.setMaximumWidth(240)
+
+        self.leaderboard_core_filter = QSpinBox()
+        self.leaderboard_core_filter.setRange(0, 256)
+        self.leaderboard_core_filter.setSpecialValueText("Any cores")
+        self.leaderboard_core_filter.setValue(0)
+
+        self.leaderboard_ram_filter = QDoubleSpinBox()
+        self.leaderboard_ram_filter.setRange(0, 4096)
+        self.leaderboard_ram_filter.setDecimals(0)
+        self.leaderboard_ram_filter.setSingleStep(4)
+        self.leaderboard_ram_filter.setSuffix(" GB min")
+        self.leaderboard_ram_filter.setSpecialValueText("Any RAM")
+        self.leaderboard_ram_filter.setValue(0)
+
+        hardware_filters.addWidget(QLabel("CPU:"))
+        hardware_filters.addWidget(self.leaderboard_cpu_filter)
+        hardware_filters.addWidget(QLabel("Physical cores:"))
+        hardware_filters.addWidget(self.leaderboard_core_filter)
+        hardware_filters.addWidget(QLabel("Memory:"))
+        hardware_filters.addWidget(self.leaderboard_ram_filter)
+        hardware_filters.addStretch()
+        layout.addLayout(hardware_filters)
+
+        local_results_layout = QHBoxLayout()
+        self.export_local_results_button = QPushButton(
+            "Export Local Results"
+        )
+        self.export_local_results_button.clicked.connect(
+            self.export_local_results
+        )
+
+        self.import_local_results_button = QPushButton(
+            "Import Results"
+        )
+        self.import_local_results_button.clicked.connect(
+            self.import_local_results
+        )
+
+        local_results_layout.addWidget(
+            self.export_local_results_button
+        )
+        local_results_layout.addWidget(
+            self.import_local_results_button
+        )
+        local_results_layout.addStretch()
+        layout.addLayout(local_results_layout)
+
         description = QLabel(
-            "Rankings are calculated using the median of recorded benchmark sessions."
+            "Rankings are calculated using the median of recorded benchmark "
+            "sessions. Export or import your complete local history as a "
+            "SpeedBench JSON file."
         )
         description.setObjectName("Muted")
         layout.addWidget(description)
@@ -2470,6 +3129,15 @@ class SpeedBench(QMainWindow):
         self.leaderboard_source_filter.currentIndexChanged.connect(
             self.refresh_leaderboard
         )
+        self.leaderboard_cpu_filter.editingFinished.connect(
+            self.refresh_leaderboard
+        )
+        self.leaderboard_core_filter.valueChanged.connect(
+            self.refresh_leaderboard
+        )
+        self.leaderboard_ram_filter.valueChanged.connect(
+            self.refresh_leaderboard
+        )
 
         self.refresh_leaderboard()
 
@@ -2483,6 +3151,17 @@ class SpeedBench(QMainWindow):
             self.leaderboard_thread_filter.value()
         )
         source = self.leaderboard_source_filter.currentText()
+        cpu_query = self.leaderboard_cpu_filter.text().strip()
+        minimum_cores = self.leaderboard_core_filter.value()
+        minimum_ram_gb = self.leaderboard_ram_filter.value()
+
+        local_source_selected = source == "Local"
+        self.export_local_results_button.setEnabled(
+            local_source_selected
+        )
+        self.import_local_results_button.setEnabled(
+            local_source_selected
+        )
 
         self.leaderboard_table.setRowCount(0)
 
@@ -2494,7 +3173,10 @@ class SpeedBench(QMainWindow):
             results = self.database.get_leaderboard(
                 algorithm,
                 dataset_size,
-                execution_mode
+                execution_mode,
+                cpu_query=cpu_query,
+                minimum_cores=minimum_cores,
+                minimum_ram_gb=minimum_ram_gb
             )
 
             self.leaderboard_table.setRowCount(len(results))
@@ -2553,7 +3235,10 @@ class SpeedBench(QMainWindow):
                 algorithm=algorithm,
                 dataset_size=dataset_size,
                 benchmark_version=self.BENCHMARK_VERSION,
-                execution_mode=execution_mode
+                execution_mode=execution_mode,
+                cpu_query=cpu_query,
+                minimum_cores=minimum_cores,
+                minimum_ram_gb=minimum_ram_gb
             )
 
             results = response.get("results", [])
@@ -2604,6 +3289,98 @@ class SpeedBench(QMainWindow):
                 f"Could not retrieve online leaderboard: {error}"
             )
 
+    def export_local_results(self):
+
+        if self.database.get_result_count() == 0:
+            QMessageBox.information(
+                self,
+                "No Local Results",
+                "There are no local benchmark results to export."
+            )
+            return
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Local Benchmark Results",
+            "speedbench-results.json",
+            "SpeedBench results (*.json)"
+        )
+
+        if not file_path:
+            return
+
+        try:
+            export_data = self.database.export_history()
+            Path(file_path).write_text(
+                json.dumps(export_data, indent=2),
+                encoding="utf-8"
+            )
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self,
+                "Export Failed",
+                f"Could not export local benchmark results: {error}"
+            )
+            return
+
+        QMessageBox.information(
+            self,
+            "Export Complete",
+            f"Local benchmark results were exported to:\n{file_path}"
+        )
+
+    def import_local_results(self):
+
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Local Benchmark Results",
+            "",
+            "SpeedBench results (*.json)"
+        )
+
+        if not file_path:
+            return
+
+        try:
+            payload = json.loads(
+                Path(file_path).read_text(encoding="utf-8")
+            )
+            imported_count, skipped_count = (
+                self.database.import_history(payload)
+            )
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self,
+                "Import Failed",
+                f"Could not import local benchmark results: {error}"
+            )
+            return
+
+        self.test_count = self.database.get_result_count()
+        self.tests_completed_label.setText(str(self.test_count))
+        self.latest_merge_time = self.database.get_latest_merge_result(
+            self.system_info["cpu_name"]
+        )
+        self.best_merge_time = self.database.get_best_merge_result(
+            self.system_info["cpu_name"]
+        )
+        self.latest_merge_label.setText(
+            self.format_time(self.latest_merge_time)
+        )
+        self.best_merge_label.setText(
+            self.format_time(self.best_merge_time)
+        )
+        self.refresh_leaderboard()
+        self.refresh_history()
+        self.refresh_performance_chart()
+
+        QMessageBox.information(
+            self,
+            "Import Complete",
+            f"Imported {imported_count} benchmark session(s). "
+            f"Skipped {skipped_count} duplicate session(s)."
+        )
+
     # =================================================
     # HISTORY
     # =================================================
@@ -2628,7 +3405,7 @@ class SpeedBench(QMainWindow):
         layout.addWidget(subtitle)
 
         self.history_table = QTableWidget()
-        self.history_table.setColumnCount(8)
+        self.history_table.setColumnCount(11)
 
         self.history_table.setHorizontalHeaderLabels([
             "Date",
@@ -2638,7 +3415,11 @@ class SpeedBench(QMainWindow):
             "Merge Sort",
             "Quick Sort",
             "Heap Sort",
-            "std::sort"
+            "std::sort",
+            "Shell Sort",
+            "Radix Sort",
+            "TimSort",
+            "Annotation"
         ])
 
         self.history_table.horizontalHeader().setSectionResizeMode(
@@ -2654,12 +3435,43 @@ class SpeedBench(QMainWindow):
         )
 
         self.history_table.setAlternatingRowColors(True)
+        self.history_table.itemDoubleClicked.connect(
+            self.edit_history_annotation
+        )
 
         layout.addWidget(self.history_table)
 
         self.refresh_history()
 
         return page
+
+    def edit_history_annotation(self, item):
+
+        row = item.row()
+        date_item = self.history_table.item(row, 0)
+
+        if date_item is None:
+            return
+
+        run_id = date_item.data(Qt.ItemDataRole.UserRole)
+
+        if run_id is None:
+            return
+
+        current = self.database.get_annotation(run_id)
+        note, accepted = QInputDialog.getMultiLineText(
+            self,
+            "Benchmark Annotation",
+            "Add notes about cooling, BIOS settings, overclocking, "
+            "drivers, or test conditions:",
+            current
+        )
+
+        if not accepted:
+            return
+
+        self.database.set_annotation(run_id, note)
+        self.refresh_history()
 
     def refresh_history(self):
 
@@ -2685,12 +3497,21 @@ class SpeedBench(QMainWindow):
                 self.format_time(result["merge_sort_ms"]),
                 self.format_time(result["quick_sort_ms"]),
                 self.format_time(result["heap_sort_ms"]),
-                self.format_time(result["std_sort_ms"])
+                self.format_time(result["std_sort_ms"]),
+                self.format_time(result["shell_sort_ms"]),
+                self.format_time(result["radix_sort_ms"]),
+                self.format_time(result["timsort_ms"]),
+                result["annotation"] or "Double-click to add"
             ]
 
             for column, value in enumerate(values):
 
                 item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        result["run_id"]
+                    )
 
                 item.setTextAlignment(
                     Qt.AlignmentFlag.AlignCenter
@@ -2731,6 +3552,260 @@ class SpeedBench(QMainWindow):
     # NAVIGATION
     # =================================================
 
+    def setup_tray(self):
+
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+
+        self.tray_icon = QSystemTrayIcon(self)
+        self.tray_icon.setIcon(
+            self.windowIcon()
+            if not self.windowIcon().isNull()
+            else QIcon()
+        )
+        self.tray_icon.setToolTip("SpeedBench")
+
+        tray_menu = QMenu(self)
+        show_action = QAction("Show SpeedBench", self)
+        show_action.triggered.connect(self.show_normal)
+        quit_action = QAction("Quit", self)
+        quit_action.triggered.connect(self.force_quit)
+
+        tray_menu.addAction(show_action)
+        tray_menu.addSeparator()
+        tray_menu.addAction(quit_action)
+        self.tray_icon.setContextMenu(tray_menu)
+        self.tray_icon.activated.connect(self.tray_activated)
+        self.tray_icon.show()
+
+    def tray_activated(self, reason):
+
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.showNormal()
+            self.activateWindow()
+
+    def show_normal(self):
+
+        self.showNormal()
+        self.activateWindow()
+
+    def force_quit(self):
+
+        self.force_quit_requested = True
+        self.close()
+
+    def apply_theme(self, theme):
+
+        self.current_theme = theme if theme in self.THEMES else "Dark"
+        self.settings_store.setValue("appearance/theme", self.current_theme)
+        palette = self.THEMES[self.current_theme]
+        large_text = get_bool_setting(
+            self.settings_store,
+            "accessibility/large_text"
+        )
+        high_contrast = get_bool_setting(
+            self.settings_store,
+            "accessibility/high_contrast"
+        )
+        font_size = 14
+        palette = dict(palette)
+        if high_contrast:
+            palette["border"] = "#FFFFFF" if (
+                self.current_theme != "Light"
+            ) else "#111318"
+            palette["muted"] = "#FFFFFF" if (
+                self.current_theme != "Light"
+            ) else "#111318"
+            palette["text"] = "#FFFFFF" if (
+                self.current_theme != "Light"
+            ) else "#000000"
+        self.current_palette = palette
+        self.setStyleSheet(f"""
+            QMainWindow {{
+                background-color: {palette["window"]};
+            }}
+            QWidget {{
+                color: {palette["text"]};
+                font-family: Segoe UI;
+                font-size: {font_size}px;
+                background-color: {palette["window"]};
+            }}
+            QFrame#Sidebar {{
+                background-color: {palette["sidebar"]};
+                border-right: 1px solid {palette["border"]};
+            }}
+            QLabel#Logo {{
+                font-size: 25px;
+                font-weight: bold;
+                color: {palette["title"]};
+                padding: 15px;
+            }}
+            QLabel#PageTitle {{
+                font-size: 27px;
+                font-weight: bold;
+                color: {palette["title"]};
+            }}
+            QLabel#Muted {{ color: {palette["muted"]}; }}
+            QPushButton {{
+                background-color: {palette["input"]};
+                border: none;
+                border-radius: 7px;
+                padding: 12px;
+                text-align: left;
+            }}
+            QPushButton:hover {{ background-color: {palette["hover"]}; }}
+            QPushButton#ActiveNav {{
+                background-color: {palette["accent"]};
+                color: white;
+            }}
+            QPushButton#RunButton,
+            QPushButton#SaveButton {{
+                background-color: {palette["accent"]};
+                color: white;
+                font-size: 16px;
+                font-weight: bold;
+                padding: 16px;
+                text-align: center;
+            }}
+            QPushButton#RunButton:hover,
+            QPushButton#SaveButton:hover {{
+                background-color: {palette["accent_hover"]};
+            }}
+            QPushButton#RunButton:disabled,
+            QPushButton#UploadButton:disabled,
+            QPushButton#StopButton:disabled {{
+                background-color: {palette["hover"]};
+                color: {palette["muted"]};
+            }}
+            QPushButton#UploadButton {{
+                background-color: #167B55;
+                color: white;
+                font-size: 15px;
+                font-weight: bold;
+                padding: 14px;
+                text-align: center;
+            }}
+            QPushButton#UploadButton:hover {{ background-color: #1B9869; }}
+            QPushButton#StopButton {{
+                background-color: #8B2F38;
+                color: white;
+                font-weight: bold;
+                padding: 14px;
+                text-align: center;
+            }}
+            QPushButton#StopButton:hover {{ background-color: #A83A45; }}
+            QFrame#Panel {{
+                background-color: {palette["panel"]};
+                border: 1px solid {palette["border"]};
+                border-radius: 10px;
+            }}
+            QTableWidget {{
+                background-color: {palette["panel"]};
+                alternate-background-color: {palette["input"]};
+                border: 1px solid {palette["border"]};
+                gridline-color: {palette["border"]};
+                selection-background-color: {palette["accent"]};
+                selection-color: white;
+            }}
+            QHeaderView::section {{
+                background-color: {palette["input"]};
+                color: {palette["text"]};
+                padding: 8px;
+                border: none;
+            }}
+            QComboBox {{
+                background-color: {palette["input"]};
+                border: 1px solid {palette["border"]};
+                border-radius: 6px;
+                padding: 9px;
+                min-width: 130px;
+                color: {palette["text"]};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {palette["input"]};
+                selection-background-color: {palette["accent"]};
+                color: {palette["text"]};
+            }}
+            QLineEdit {{
+                background-color: {palette["code"]};
+                border: 1px solid {palette["border"]};
+                border-radius: 6px;
+                padding: 12px;
+                color: {palette["text"]};
+            }}
+            QScrollArea {{
+                border: none;
+                background-color: {palette["window"]};
+            }}
+            QTextEdit {{
+                background-color: {palette["code"]};
+                border: 1px solid {palette["border"]};
+                border-radius: 7px;
+                color: {palette["text"]};
+                font-family: Consolas;
+                font-size: 12px;
+                padding: 10px;
+            }}
+            QProgressBar {{
+                background-color: {palette["input"]};
+                border: none;
+                border-radius: 5px;
+                height: 15px;
+                text-align: center;
+            }}
+            QProgressBar::chunk {{
+                background-color: {palette["accent"]};
+                border-radius: 5px;
+            }}
+        """)
+
+        if hasattr(self, "settings_page"):
+            self.settings_page.apply_theme(self.current_theme, palette)
+
+        if hasattr(self, "sorting_visualizer"):
+            self.sorting_visualizer.apply_theme(palette)
+
+        self.apply_accessibility_text(large_text)
+        self.refresh_performance_chart()
+
+    def apply_accessibility_text(self, large_text):
+
+        scale = 1.25 if large_text else 1.0
+        widgets = [self, *self.findChildren(QWidget)]
+
+        for widget in widgets:
+            current_stylesheet = widget.styleSheet()
+            previous_stylesheet = getattr(
+                widget,
+                "_speedbench_accessibility_stylesheet",
+                None
+            )
+
+            if previous_stylesheet is None or current_stylesheet != previous_stylesheet:
+                widget._speedbench_accessibility_base_stylesheet = (
+                    current_stylesheet
+                )
+
+            base_stylesheet = getattr(
+                widget,
+                "_speedbench_accessibility_base_stylesheet",
+                current_stylesheet
+            )
+            scaled_stylesheet = re.sub(
+                r"font-size:\s*([0-9]+(?:\.[0-9]+)?)px",
+                lambda match: (
+                    f"font-size: {float(match.group(1)) * scale:.1f}px"
+                ),
+                base_stylesheet
+            )
+
+            if current_stylesheet != scaled_stylesheet:
+                widget.setStyleSheet(scaled_stylesheet)
+
+            widget._speedbench_accessibility_stylesheet = (
+                scaled_stylesheet
+            )
+
     def change_page(self, index):
 
         self.pages.setCurrentIndex(index)
@@ -2759,6 +3834,26 @@ class SpeedBench(QMainWindow):
             self.refresh_history()
 
     def closeEvent(self, event):
+
+        close_to_tray = get_bool_setting(
+            self.settings_store,
+            "tray/close_to_tray"
+        )
+        if (
+            close_to_tray
+            and not getattr(self, "force_quit_requested", False)
+            and hasattr(self, "tray_icon")
+            and self.tray_icon.isVisible()
+        ):
+            event.ignore()
+            self.hide()
+            self.tray_icon.showMessage(
+                "SpeedBench",
+                "SpeedBench continues running in the system tray.",
+                QSystemTrayIcon.MessageIcon.Information,
+                3000
+            )
+            return
 
         if self.benchmark_runner.is_stress_running():
             self.stress_stop_requested = True

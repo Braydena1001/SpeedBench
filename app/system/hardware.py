@@ -121,6 +121,12 @@ $network = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetEnabled
         gpus = data.get("gpus") or []
         if isinstance(gpus, dict):
             gpus = [gpus]
+        motherboard = data.get("motherboard") or {}
+        if isinstance(motherboard, dict):
+            motherboard = dict(motherboard)
+            motherboard["serialNumber"] = _normalize_motherboard_serial(
+                motherboard.get("serialNumber")
+            )
 
         vram_entries = _get_gpu_vram_entries(
             data.get("vramEntries") or []
@@ -160,7 +166,7 @@ $network = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetEnabled
             "computer_name": data.get("computerName"),
             "manufacturer": data.get("manufacturer"),
             "model": data.get("model"),
-            "motherboard": data.get("motherboard") or {},
+            "motherboard": motherboard,
             "bios": data.get("bios") or {},
             "gpus": gpus,
             "disks": data.get("disks") or [],
@@ -169,6 +175,28 @@ $network = @(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetEnabled
         }
     except Exception:
         return {}
+
+
+def _normalize_motherboard_serial(value):
+    serial_number = str(value or "").strip()
+    placeholder = re.sub(r"[^a-z0-9]", "", serial_number.lower())
+
+    if placeholder in {
+        "",
+        "unknown",
+        "none",
+        "notspecified",
+        "defaultstring",
+        "systemserialnumber",
+        "tobefilledbyoem",
+        "tobefilledbytheoem",
+        "tobefilledinbyoem",
+        "tobefilledinoem",
+        "tobefilledintheoem",
+    }:
+        return "Not programmed"
+
+    return serial_number
 
 
 def _get_gpu_vram_entries(registry_entries):

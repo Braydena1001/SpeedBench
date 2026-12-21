@@ -3,7 +3,22 @@ import unittest
 from app.system.hardware import (
     _find_dxgi_vram_for_gpu,
     _find_vram_for_gpu,
+    _normalize_motherboard_serial,
 )
+
+
+class NormalizeMotherboardSerialTests(unittest.TestCase):
+    def test_oem_placeholder_is_reported_as_not_programmed(self):
+        self.assertEqual(
+            _normalize_motherboard_serial("To be filled in by OEM"),
+            "Not programmed",
+        )
+
+    def test_real_serial_is_preserved_and_trimmed(self):
+        self.assertEqual(
+            _normalize_motherboard_serial("  MB-12345  "),
+            "MB-12345",
+        )
 
 
 class FindGpuVramTests(unittest.TestCase):

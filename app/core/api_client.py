@@ -194,7 +194,10 @@ class SpeedBenchAPI:
         algorithm,
         dataset_size,
         benchmark_version="0.3.1",
-        execution_mode="Single-threaded"
+        execution_mode="Single-threaded",
+        cpu_query="",
+        minimum_cores=0,
+        minimum_ram_gb=0
     ):
 
         try:
@@ -204,7 +207,10 @@ class SpeedBenchAPI:
                     "algorithm": algorithm,
                     "dataset_size": dataset_size,
                     "benchmark_version": benchmark_version,
-                    "execution_mode": execution_mode
+                    "execution_mode": execution_mode,
+                    "cpu_query": cpu_query,
+                    "minimum_cores": minimum_cores,
+                    "minimum_ram_gb": minimum_ram_gb
                 },
                 timeout=self.timeout
             )

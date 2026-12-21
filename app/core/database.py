@@ -3,9 +3,15 @@ import os
 import shutil
 import sqlite3
 import statistics
+import math
 
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
+
+
+EXPORT_FORMAT = "speedbench-local-results"
+EXPORT_VERSION = 1
 
 
 class SpeedBenchDatabase:
@@ -45,13 +51,18 @@ class SpeedBenchDatabase:
     # DATABASE CONNECTION
     # =================================================
 
+    @contextmanager
     def connect(self):
 
         connection = sqlite3.connect(self.database_path)
 
-        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
 
-        return connection
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     # =================================================
     # CREATE TABLES
@@ -81,6 +92,9 @@ class SpeedBenchDatabase:
                     warmup_runs INTEGER NOT NULL,
                     repetitions INTEGER NOT NULL,
                     execution_mode TEXT NOT NULL,
+                    physical_cores INTEGER NOT NULL DEFAULT 0,
+                    total_ram_gb REAL NOT NULL DEFAULT 0,
+                    os_name TEXT NOT NULL DEFAULT '',
                     legacy_source_id INTEGER UNIQUE
                 )
             """)
@@ -100,6 +114,54 @@ class SpeedBenchDatabase:
                     UNIQUE (run_id, dataset_size, algorithm)
                 )
             """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS benchmark_annotations (
+                    run_id INTEGER PRIMARY KEY,
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (run_id)
+                        REFERENCES benchmark_runs(id)
+                        ON DELETE CASCADE
+                )
+            """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS device_benchmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_type TEXT NOT NULL,
+                    device_name TEXT NOT NULL,
+                    benchmark_date TEXT NOT NULL,
+                    location TEXT NOT NULL DEFAULT '',
+                    metric_one_name TEXT NOT NULL,
+                    metric_one_value REAL NOT NULL,
+                    metric_two_name TEXT NOT NULL DEFAULT '',
+                    metric_two_value REAL,
+                    details TEXT NOT NULL DEFAULT ''
+                )
+            """)
+
+            run_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(benchmark_runs)"
+                ).fetchall()
+            }
+            if "physical_cores" not in run_columns:
+                connection.execute("""
+                    ALTER TABLE benchmark_runs
+                    ADD COLUMN physical_cores INTEGER NOT NULL DEFAULT 0
+                """)
+            if "total_ram_gb" not in run_columns:
+                connection.execute("""
+                    ALTER TABLE benchmark_runs
+                    ADD COLUMN total_ram_gb REAL NOT NULL DEFAULT 0
+                """)
+            if "os_name" not in run_columns:
+                connection.execute("""
+                    ALTER TABLE benchmark_runs
+                    ADD COLUMN os_name TEXT NOT NULL DEFAULT ''
+                """)
 
     # =================================================
     # MIGRATE OLD RESULTS
@@ -195,7 +257,10 @@ class SpeedBenchDatabase:
         results,
         warmup_runs=1,
         repetitions=5,
-        execution_mode="Single-threaded"
+        execution_mode="Single-threaded",
+        physical_cores=0,
+        total_ram_gb=0,
+        os_name=""
     ):
 
         benchmark_date = datetime.now().isoformat(
@@ -210,15 +275,21 @@ class SpeedBenchDatabase:
                     benchmark_date,
                     warmup_runs,
                     repetitions,
-                    execution_mode
+                    execution_mode,
+                    physical_cores,
+                    total_ram_gb,
+                    os_name
                 )
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 cpu_name,
                 benchmark_date,
                 warmup_runs,
                 repetitions,
-                execution_mode
+                execution_mode,
+                physical_cores,
+                total_ram_gb,
+                os_name
             ))
 
             run_id = cursor.lastrowid
@@ -280,12 +351,32 @@ class SpeedBenchDatabase:
                     MAX(CASE
                         WHEN m.algorithm = 'std::sort'
                         THEN m.time_ms
-                    END) AS std_sort_ms
+                    END) AS std_sort_ms,
+
+                    MAX(CASE
+                        WHEN m.algorithm = 'Shell Sort'
+                        THEN m.time_ms
+                    END) AS shell_sort_ms,
+
+                    MAX(CASE
+                        WHEN m.algorithm = 'Radix Sort'
+                        THEN m.time_ms
+                    END) AS radix_sort_ms,
+
+                    MAX(CASE
+                        WHEN m.algorithm = 'TimSort'
+                        THEN m.time_ms
+                    END) AS timsort_ms,
+
+                    COALESCE(a.note, '') AS annotation
 
                 FROM benchmark_runs r
 
                 JOIN benchmark_measurements m
                     ON r.id = m.run_id
+
+                LEFT JOIN benchmark_annotations a
+                    ON r.id = a.run_id
 
                 GROUP BY
                     r.id,
@@ -297,6 +388,472 @@ class SpeedBenchDatabase:
             """).fetchall()
 
             return [dict(row) for row in rows]
+
+    def export_history(self):
+
+        with self.connect() as connection:
+            runs = connection.execute("""
+                SELECT
+                    id,
+                    cpu_name,
+                    benchmark_date,
+                    warmup_runs,
+                    repetitions,
+                    execution_mode,
+                    physical_cores,
+                    total_ram_gb,
+                    os_name
+                FROM benchmark_runs
+                ORDER BY id
+            """).fetchall()
+
+            exported_runs = []
+
+            for (
+                run_id,
+                cpu_name,
+                benchmark_date,
+                warmup_runs,
+                repetitions,
+                execution_mode,
+                physical_cores,
+                total_ram_gb,
+                os_name
+            ) in runs:
+                measurements = connection.execute("""
+                    SELECT dataset_size, algorithm, time_ms
+                    FROM benchmark_measurements
+                    WHERE run_id = ?
+                    ORDER BY dataset_size, algorithm
+                """, (run_id,)).fetchall()
+
+                annotation_row = connection.execute("""
+                    SELECT note
+                    FROM benchmark_annotations
+                    WHERE run_id = ?
+                """, (run_id,)).fetchone()
+
+                annotation = (
+                    annotation_row[0]
+                    if annotation_row is not None
+                    else ""
+                )
+
+                exported_runs.append({
+                    "cpu_name": cpu_name,
+                    "benchmark_date": benchmark_date,
+                    "warmup_runs": warmup_runs,
+                    "repetitions": repetitions,
+                    "execution_mode": execution_mode,
+                    "physical_cores": physical_cores,
+                    "total_ram_gb": total_ram_gb,
+                    "os_name": os_name,
+                    "annotation": annotation,
+                    "measurements": [
+                        {
+                            "dataset_size": dataset_size,
+                            "algorithm": algorithm,
+                            "time_ms": time_ms
+                        }
+                        for dataset_size, algorithm, time_ms in measurements
+                    ]
+                })
+
+        return {
+            "format": EXPORT_FORMAT,
+            "version": EXPORT_VERSION,
+            "runs": exported_runs
+        }
+
+    def import_history(self, payload):
+
+        runs = self._validate_import_payload(payload)
+
+        imported_count = 0
+        skipped_count = 0
+
+        with self.connect() as connection:
+            existing_rows = connection.execute("""
+                SELECT
+                    r.id,
+                    r.cpu_name,
+                    r.benchmark_date,
+                    r.warmup_runs,
+                    r.repetitions,
+                    r.execution_mode,
+                    m.dataset_size,
+                    m.algorithm,
+                    m.time_ms
+                FROM benchmark_runs r
+                JOIN benchmark_measurements m ON m.run_id = r.id
+                ORDER BY r.id, m.dataset_size, m.algorithm
+            """).fetchall()
+
+            existing_signatures = self._group_run_signatures(existing_rows)
+
+            for run in runs:
+                signature = self._run_signature(run)
+
+                if signature in existing_signatures:
+                    skipped_count += 1
+                    continue
+
+                cursor = connection.execute("""
+                    INSERT INTO benchmark_runs (
+                        cpu_name,
+                        benchmark_date,
+                        warmup_runs,
+                        repetitions,
+                        execution_mode,
+                        physical_cores,
+                        total_ram_gb,
+                        os_name
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    run["cpu_name"],
+                    run["benchmark_date"],
+                    run["warmup_runs"],
+                    run["repetitions"],
+                    run["execution_mode"],
+                    run["physical_cores"],
+                    run["total_ram_gb"],
+                    run["os_name"]
+                ))
+
+                run_id = cursor.lastrowid
+
+                connection.executemany("""
+                    INSERT INTO benchmark_measurements (
+                        run_id,
+                        dataset_size,
+                        algorithm,
+                        time_ms
+                    )
+                    VALUES (?, ?, ?, ?)
+                """, [
+                    (
+                        run_id,
+                        measurement["dataset_size"],
+                        measurement["algorithm"],
+                        measurement["time_ms"]
+                    )
+                    for measurement in run["measurements"]
+                ])
+
+                if run["annotation"]:
+                    connection.execute("""
+                        INSERT INTO benchmark_annotations (
+                            run_id,
+                            note,
+                            updated_at
+                        )
+                        VALUES (?, ?, ?)
+                    """, (
+                        run_id,
+                        run["annotation"],
+                        datetime.now().isoformat(timespec="seconds")
+                    ))
+
+                existing_signatures.add(signature)
+                imported_count += 1
+
+        return imported_count, skipped_count
+
+    @staticmethod
+    def _validate_import_payload(payload):
+
+        if not isinstance(payload, dict):
+            raise ValueError("The selected file is not a valid results export.")
+
+        if (
+            payload.get("format") != EXPORT_FORMAT
+            or type(payload.get("version")) is not int
+            or payload.get("version") != EXPORT_VERSION
+            or not isinstance(payload.get("runs"), list)
+        ):
+            raise ValueError(
+                "The selected file is not a supported SpeedBench results "
+                "export."
+            )
+
+        runs = []
+
+        for run in payload["runs"]:
+            if not isinstance(run, dict):
+                raise ValueError("A benchmark run in the file is invalid.")
+
+            cpu_name = run.get("cpu_name")
+            benchmark_date = run.get("benchmark_date")
+            execution_mode = run.get("execution_mode")
+            warmup_runs = run.get("warmup_runs")
+            repetitions = run.get("repetitions")
+            measurements = run.get("measurements")
+            annotation = run.get("annotation", "")
+            physical_cores = run.get("physical_cores", 0)
+            total_ram_gb = run.get("total_ram_gb", 0)
+            os_name = run.get("os_name", "")
+
+            if (
+                not isinstance(annotation, str)
+                or type(physical_cores) is not int
+                or physical_cores < 0
+                or physical_cores > 256
+                or isinstance(total_ram_gb, bool)
+                or not isinstance(total_ram_gb, (int, float))
+                or total_ram_gb < 0
+                or total_ram_gb > 4096
+                or not math.isfinite(float(total_ram_gb))
+                or not isinstance(os_name, str)
+            ):
+                raise ValueError("Benchmark metadata in the file is invalid.")
+            annotation = annotation.strip()[:2000]
+
+            if (
+                not isinstance(cpu_name, str)
+                or not cpu_name.strip()
+                or not isinstance(benchmark_date, str)
+                or not benchmark_date.strip()
+                or not isinstance(execution_mode, str)
+                or not execution_mode.strip()
+                or type(warmup_runs) is not int
+                or warmup_runs < 0
+                or type(repetitions) is not int
+                or repetitions < 1
+                or not isinstance(measurements, list)
+                or not measurements
+            ):
+                raise ValueError("A benchmark run in the file is invalid.")
+
+            normalized_measurements = []
+            seen_measurements = set()
+
+            for measurement in measurements:
+                if not isinstance(measurement, dict):
+                    raise ValueError(
+                        "A benchmark measurement in the file is invalid."
+                    )
+
+                dataset_size = measurement.get("dataset_size")
+                algorithm = measurement.get("algorithm")
+                time_ms = measurement.get("time_ms")
+
+                try:
+                    normalized_time = float(time_ms)
+                except (OverflowError, TypeError, ValueError):
+                    normalized_time = None
+
+                if (
+                    type(dataset_size) is not int
+                    or dataset_size <= 0
+                    or not isinstance(algorithm, str)
+                    or not algorithm.strip()
+                    or isinstance(time_ms, bool)
+                    or not isinstance(time_ms, (int, float))
+                    or normalized_time is None
+                    or not math.isfinite(normalized_time)
+                    or normalized_time <= 0
+                ):
+                    raise ValueError(
+                        "A benchmark measurement in the file is invalid."
+                    )
+
+                measurement_key = (dataset_size, algorithm)
+                if measurement_key in seen_measurements:
+                    raise ValueError(
+                        "A benchmark run contains duplicate measurements."
+                    )
+
+                seen_measurements.add(measurement_key)
+                normalized_measurements.append({
+                    "dataset_size": dataset_size,
+                    "algorithm": algorithm,
+                    "time_ms": normalized_time
+                })
+
+            runs.append({
+                "cpu_name": cpu_name,
+                "benchmark_date": benchmark_date,
+                "warmup_runs": warmup_runs,
+                "repetitions": repetitions,
+                "execution_mode": execution_mode,
+                "measurements": normalized_measurements,
+                "annotation": annotation,
+                "physical_cores": physical_cores,
+                "total_ram_gb": float(total_ram_gb),
+                "os_name": os_name.strip()[:150]
+            })
+
+        return runs
+
+    @staticmethod
+    def _run_signature(run):
+
+        measurements = tuple(sorted(
+            (
+                measurement["dataset_size"],
+                measurement["algorithm"],
+                measurement["time_ms"]
+            )
+            for measurement in run["measurements"]
+        ))
+
+        return (
+            run["cpu_name"],
+            run["benchmark_date"],
+            run["warmup_runs"],
+            run["repetitions"],
+            run["execution_mode"],
+            measurements
+        )
+
+    @staticmethod
+    def _group_run_signatures(rows):
+
+        grouped_runs = {}
+
+        for (
+            run_id,
+            cpu_name,
+            benchmark_date,
+            warmup_runs,
+            repetitions,
+            execution_mode,
+            dataset_size,
+            algorithm,
+            time_ms
+        ) in rows:
+            key = (
+                run_id,
+                cpu_name,
+                benchmark_date,
+                warmup_runs,
+                repetitions,
+                execution_mode
+            )
+            grouped_runs.setdefault(key, []).append(
+                (dataset_size, algorithm, time_ms)
+            )
+
+        return {
+            key[1:] + (tuple(sorted(measurements)),)
+            for key, measurements in grouped_runs.items()
+        }
+
+    def get_annotation(self, run_id):
+
+        with self.connect() as connection:
+            row = connection.execute("""
+                SELECT note
+                FROM benchmark_annotations
+                WHERE run_id = ?
+            """, (run_id,)).fetchone()
+
+        return row[0] if row is not None else ""
+
+    def set_annotation(self, run_id, note):
+
+        note = str(note).strip()[:2000]
+        updated_at = datetime.now().isoformat(timespec="seconds")
+
+        with self.connect() as connection:
+            if note:
+                connection.execute("""
+                    INSERT INTO benchmark_annotations (
+                        run_id,
+                        note,
+                        updated_at
+                    )
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        note = excluded.note,
+                        updated_at = excluded.updated_at
+                """, (run_id, note, updated_at))
+            else:
+                connection.execute("""
+                    DELETE FROM benchmark_annotations
+                    WHERE run_id = ?
+                """, (run_id,))
+
+    def save_device_benchmark(
+        self,
+        device_type,
+        device_name,
+        location,
+        metric_one_name,
+        metric_one_value,
+        metric_two_name="",
+        metric_two_value=None,
+        details=""
+    ):
+
+        benchmark_date = datetime.now().isoformat(timespec="seconds")
+        with self.connect() as connection:
+            cursor = connection.execute("""
+                INSERT INTO device_benchmarks (
+                    device_type,
+                    device_name,
+                    benchmark_date,
+                    location,
+                    metric_one_name,
+                    metric_one_value,
+                    metric_two_name,
+                    metric_two_value,
+                    details
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                device_type,
+                device_name,
+                benchmark_date,
+                location,
+                metric_one_name,
+                metric_one_value,
+                metric_two_name,
+                metric_two_value,
+                details
+            ))
+            return cursor.lastrowid
+
+    def get_device_benchmarks(self, device_type=None):
+
+        query = """
+            SELECT
+                id,
+                device_type,
+                device_name,
+                benchmark_date,
+                location,
+                metric_one_name,
+                metric_one_value,
+                metric_two_name,
+                metric_two_value,
+                details
+            FROM device_benchmarks
+        """
+        parameters = ()
+        if device_type:
+            query += " WHERE device_type = ?"
+            parameters = (device_type,)
+        query += " ORDER BY id DESC"
+
+        with self.connect() as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return [
+            {
+                "id": row[0],
+                "device_type": row[1],
+                "device_name": row[2],
+                "benchmark_date": row[3],
+                "location": row[4],
+                "metric_one_name": row[5],
+                "metric_one_value": row[6],
+                "metric_two_name": row[7],
+                "metric_two_value": row[8],
+                "details": row[9],
+            }
+            for row in rows
+        ]
 
     def get_result_count(self):
 
@@ -381,7 +938,10 @@ class SpeedBenchDatabase:
         self,
         algorithm,
         dataset_size,
-        execution_mode="Single-threaded"
+        execution_mode="Single-threaded",
+        cpu_query="",
+        minimum_cores=0,
+        minimum_ram_gb=0
     ):
 
         with self.connect() as connection:
@@ -400,12 +960,18 @@ class SpeedBenchDatabase:
                     m.algorithm = ?
                     AND m.dataset_size = ?
                     AND r.execution_mode = ?
+                    AND r.cpu_name LIKE ?
+                    AND r.physical_cores >= ?
+                    AND r.total_ram_gb >= ?
 
                 ORDER BY r.cpu_name
             """, (
                 algorithm,
                 dataset_size,
-                execution_mode
+                execution_mode,
+                f"%{cpu_query.strip()}%",
+                minimum_cores,
+                minimum_ram_gb
             )).fetchall()
 
         grouped_results = {}
