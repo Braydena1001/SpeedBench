@@ -152,6 +152,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
+    uac_admin=True,
     console=False,
     disable_windowed_traceback=False,
 )
