@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.4.0
+
+### Added
+
+- CPU benchmark input patterns: random, sorted, reverse-sorted, and nearly
+  sorted.
+- GPU compute and storage benchmarks.
+- Process memory insights, hardware sensor monitoring, and expanded system
+  information.
+- Additional sorting visualizer metrics, appearance themes, and accessibility
+  settings.
+
+### Changed
+
+- SpeedBench now requests administrator permission when it opens.
+- Improved hardware information retrieval and motherboard serial-number
+  normalization.
+- Updated app and API version to `0.4.0`.
+
 ## v0.3.1
 
 ### Changed

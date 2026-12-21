@@ -84,7 +84,7 @@ class DeviceBenchmarkWorker(QThread):
 
 class SpeedBench(QMainWindow):
 
-    BENCHMARK_VERSION = "0.3.1"
+    BENCHMARK_VERSION = "0.4.0"
     THEMES = {
         "Dark": {
             "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",
