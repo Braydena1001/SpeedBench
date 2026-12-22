@@ -117,7 +117,7 @@ class SpeedBench(QMainWindow):
 
     startup_ready = Signal()
 
-    BENCHMARK_VERSION = "0.4.3"
+    BENCHMARK_VERSION = "0.4.4"
     THEMES = {
         "Dark": {
             "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",

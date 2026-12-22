@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.4
+
+### Added
+
+- Added a Benchmark tab guide explaining how to use SpeedBench, what each
+  benchmark measures, and how its results relate to real-world workloads.
+
+### Changed
+
+- Organized benchmark controls into separate CPU, GPU, memory, storage, and
+  network sections, with improved spacing and responsive layout.
+- Updated the application, benchmark submissions, and API version to `0.4.4`.
+
 ## v0.4.3
 
 ### Added
