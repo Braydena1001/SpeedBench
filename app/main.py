@@ -60,6 +60,8 @@ from app.core.device_benchmarks import (
     GPUBackendUnavailable,
     get_gpu_devices,
     run_gpu_benchmark,
+    run_memory_benchmark,
+    run_network_benchmark,
     run_storage_benchmark,
 )
 
@@ -1446,7 +1448,7 @@ class SpeedBench(QMainWindow):
         device_layout.setContentsMargins(22, 20, 22, 20)
         device_layout.setSpacing(12)
 
-        device_heading = QLabel("GPU AND STORAGE BENCHMARKS")
+        device_heading = QLabel("SYSTEM AND DEVICE BENCHMARKS")
         device_heading.setObjectName("Muted")
         device_layout.addWidget(device_heading)
 
@@ -1491,6 +1493,38 @@ class SpeedBench(QMainWindow):
         storage_controls.addWidget(self.storage_size_selector)
         storage_controls.addWidget(self.run_storage_button)
         device_layout.addLayout(storage_controls)
+
+        memory_controls = QHBoxLayout()
+        self.memory_size_selector = QSpinBox()
+        self.memory_size_selector.setRange(16, 1024)
+        self.memory_size_selector.setValue(128)
+        self.memory_size_selector.setSuffix(" MiB")
+        self.run_memory_button = QPushButton("Run Memory Test")
+        self.run_memory_button.clicked.connect(
+            self.start_memory_benchmark
+        )
+
+        memory_controls.addWidget(QLabel("Memory:"))
+        memory_controls.addWidget(self.memory_size_selector)
+        memory_controls.addStretch()
+        memory_controls.addWidget(self.run_memory_button)
+        device_layout.addLayout(memory_controls)
+
+        network_controls = QHBoxLayout()
+        self.network_size_selector = QSpinBox()
+        self.network_size_selector.setRange(1, 256)
+        self.network_size_selector.setValue(16)
+        self.network_size_selector.setSuffix(" MiB")
+        self.run_network_button = QPushButton("Run Loopback Network Test")
+        self.run_network_button.clicked.connect(
+            self.start_network_benchmark
+        )
+
+        network_controls.addWidget(QLabel("Network:"))
+        network_controls.addWidget(self.network_size_selector)
+        network_controls.addStretch()
+        network_controls.addWidget(self.run_network_button)
+        device_layout.addLayout(network_controls)
 
         self.device_benchmark_status = QLabel(
             "GPU testing needs PyOpenCL and an installed OpenCL GPU driver. "
@@ -2117,6 +2151,30 @@ class SpeedBench(QMainWindow):
             lambda: run_storage_benchmark(directory, size_mib)
         )
 
+    def start_memory_benchmark(self):
+
+        size_mib = self.memory_size_selector.value()
+        self.run_memory_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            f"Running {size_mib} MiB memory bandwidth benchmark..."
+        )
+        self.start_device_benchmark(
+            "Memory",
+            lambda: run_memory_benchmark(size_mib)
+        )
+
+    def start_network_benchmark(self):
+
+        size_mib = self.network_size_selector.value()
+        self.run_network_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            f"Running {size_mib} MiB loopback network benchmark..."
+        )
+        self.start_device_benchmark(
+            "Network",
+            lambda: run_network_benchmark(size_mib)
+        )
+
     def start_device_benchmark(self, benchmark_type, benchmark):
 
         worker = DeviceBenchmarkWorker(benchmark_type, benchmark, self)
@@ -2157,7 +2215,7 @@ class SpeedBench(QMainWindow):
                 f'({result["duration_ms"]:.2f} ms)'
             )
             self.run_gpu_button.setEnabled(True)
-        else:
+        elif benchmark_type == "Storage":
             directory = result["directory"]
             device_name = Path(directory).anchor or directory
             self.database.save_device_benchmark(
@@ -2176,6 +2234,42 @@ class SpeedBench(QMainWindow):
                 "Temporary test file removed."
             )
             self.run_storage_button.setEnabled(True)
+        elif benchmark_type == "Memory":
+            self.database.save_device_benchmark(
+                device_type="Memory",
+                device_name="System Memory",
+                location="",
+                metric_one_name="Copy MiB/s",
+                metric_one_value=result["copy_mib_s"],
+                metric_two_name="Write MiB/s",
+                metric_two_value=result["write_mib_s"],
+                details=(
+                    f'{result["size_mib"]} MiB, '
+                    f'{result["repetitions"]} repetitions'
+                )
+            )
+            self.device_benchmark_status.setText(
+                f'Memory: copy {result["copy_mib_s"]:.1f} MiB/s, '
+                f'write {result["write_mib_s"]:.1f} MiB/s, '
+                f'sampled read {result["read_mib_s"]:.1f} MiB/s'
+            )
+            self.run_memory_button.setEnabled(True)
+        elif benchmark_type == "Network":
+            self.database.save_device_benchmark(
+                device_type="Network",
+                device_name="Loopback",
+                location="127.0.0.1",
+                metric_one_name="Mbps",
+                metric_one_value=result["mbps"],
+                metric_two_name="Duration (ms)",
+                metric_two_value=result["duration_ms"],
+                details=f'{result["size_mib"]} MiB TCP transfer'
+            )
+            self.device_benchmark_status.setText(
+                f'Loopback network: {result["mbps"]:.1f} Mbps '
+                f'({result["duration_ms"]:.1f} ms)'
+            )
+            self.run_network_button.setEnabled(True)
 
         self.refresh_device_benchmark_history()
 
@@ -2183,8 +2277,12 @@ class SpeedBench(QMainWindow):
 
         if benchmark_type == "GPU":
             self.run_gpu_button.setEnabled(True)
-        else:
+        elif benchmark_type == "Storage":
             self.run_storage_button.setEnabled(True)
+        elif benchmark_type == "Memory":
+            self.run_memory_button.setEnabled(True)
+        elif benchmark_type == "Network":
+            self.run_network_button.setEnabled(True)
         self.device_benchmark_status.setText(
             f"{benchmark_type} benchmark failed: {message}"
         )

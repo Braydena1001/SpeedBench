@@ -52,6 +52,9 @@ included in the application dependencies and packaged builds.
 Storage tests write a temporary random-data file (16-512 MiB) to a folder you
 select, flush it to disk, measure sequential reads, and remove the file when
 complete. Read speeds may be affected by the operating-system file cache.
+Memory tests measure write, copy, and sampled read bandwidth. The network test
+uses a local loopback socket, so it benchmarks TCP transfer throughput without
+sending data outside the computer.
 
 Settings include Dark, Light, Midnight, Ocean, Forest, Sunset, Dracula, Nord,
 Rose, Solarized, and Terminal themes, as well as large interface text,

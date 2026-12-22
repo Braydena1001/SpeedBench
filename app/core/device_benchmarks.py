@@ -1,6 +1,8 @@
 import os
 import shutil
+import socket
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -172,4 +174,114 @@ def run_storage_benchmark(directory, size_mib=64, block_mib=1):
         "read_mib_s": mib / read_seconds,
         "write_seconds": write_seconds,
         "read_seconds": read_seconds,
+    }
+
+
+def run_memory_benchmark(size_mib=128, repetitions=5):
+    if not 16 <= size_mib <= 1024:
+        raise ValueError("Memory test size must be between 16 and 1024 MiB.")
+    if not 1 <= repetitions <= 10:
+        raise ValueError("Memory benchmark repetitions must be between 1 and 10.")
+
+    size_bytes = size_mib * 1024 * 1024
+    source = bytearray(os.urandom(size_bytes))
+    destination = bytearray(size_bytes)
+    mib = size_bytes / (1024 * 1024)
+
+    write_times = []
+    copy_times = []
+    read_times = []
+    zero_block = bytes(size_bytes)
+    for _ in range(repetitions):
+        start = time.perf_counter()
+        destination[:] = zero_block
+        write_times.append(time.perf_counter() - start)
+
+        start = time.perf_counter()
+        destination[:] = source
+        copy_times.append(time.perf_counter() - start)
+
+        start = time.perf_counter()
+        checksum = sum(destination[::4096])
+        read_times.append(time.perf_counter() - start)
+        if checksum < 0:
+            raise RuntimeError("Memory benchmark returned an invalid result.")
+
+    write_median = sorted(write_times)[len(write_times) // 2]
+    copy_median = sorted(copy_times)[len(copy_times) // 2]
+    read_median = sorted(read_times)[len(read_times) // 2]
+    if min(write_median, copy_median, read_median) <= 0:
+        raise RuntimeError("The memory benchmark returned an invalid duration.")
+
+    return {
+        "size_mib": size_mib,
+        "write_mib_s": mib / write_median,
+        "copy_mib_s": mib / copy_median,
+        "read_mib_s": (mib / 256) / read_median,
+        "repetitions": repetitions,
+    }
+
+
+def run_network_benchmark(size_mib=16):
+    if not 1 <= size_mib <= 256:
+        raise ValueError("Network test size must be between 1 and 256 MiB.")
+
+    payload = os.urandom(size_mib * 1024 * 1024)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(10)
+        address = server.getsockname()
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+            client.settimeout(10)
+            client.connect(address)
+            connection, _ = server.accept()
+
+            try:
+                start = time.perf_counter()
+                received = 0
+                receive_error = []
+
+                def receive_payload():
+                    nonlocal received
+                    try:
+                        while received < len(payload):
+                            chunk = connection.recv(
+                                min(1024 * 1024, len(payload) - received)
+                            )
+                            if not chunk:
+                                raise RuntimeError(
+                                    "Loopback connection closed early."
+                                )
+                            received += len(chunk)
+                    except Exception as error:
+                        receive_error.append(error)
+
+                receiver = threading.Thread(
+                    target=receive_payload,
+                    daemon=True
+                )
+                receiver.start()
+                sent = 0
+                while sent < len(payload):
+                    sent += client.send(payload[sent:])
+                receiver.join(timeout=10)
+                if receiver.is_alive():
+                    raise RuntimeError("Loopback receive timed out.")
+                if receive_error:
+                    raise receive_error[0]
+                elapsed = time.perf_counter() - start
+            finally:
+                connection.close()
+
+    if elapsed <= 0:
+        raise RuntimeError("The network benchmark returned an invalid duration.")
+
+    mebibits = size_mib * 8
+    return {
+        "size_mib": size_mib,
+        "mbps": mebibits / elapsed,
+        "duration_ms": elapsed * 1000,
     }
