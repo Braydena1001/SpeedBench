@@ -417,6 +417,12 @@ class SpeedBench(QMainWindow):
                 color: #FFFFFF;
             }
 
+            QLabel#BenchmarkHelpTitle {
+                font-size: 14px;
+                font-weight: bold;
+                color: #FFFFFF;
+            }
+
             QLabel#Muted {
                 color: #9299A8;
             }
@@ -495,6 +501,12 @@ class SpeedBench(QMainWindow):
                 background-color: #191C23;
                 border: 1px solid #292D36;
                 border-radius: 10px;
+            }
+
+            QFrame#BenchmarkGuideItem {
+                background-color: #20242D;
+                border: 1px solid #292D36;
+                border-radius: 7px;
             }
 
             QTableWidget {
@@ -1743,6 +1755,89 @@ class SpeedBench(QMainWindow):
                 panel_layout.addWidget(description_label)
 
             return panel, panel_layout
+
+        guide_panel, guide_layout = create_section(
+            "HOW TO USE SPEEDBENCH & UNDERSTAND RESULTS"
+        )
+        guide_intro = QLabel(
+            "Check Dashboard and System Specs for an overview of your PC, "
+            "and Hardware Monitor for live temperatures. On this page, "
+            "choose options in a benchmark section and use its Run button. "
+            "History keeps completed tests; Leaderboards compares submitted "
+            "sorting results. For fair comparisons, close demanding apps and "
+            "keep the same settings and power mode. These focused tests are "
+            "indicators, not a single overall PC score."
+        )
+        guide_intro.setObjectName("Muted")
+        guide_intro.setWordWrap(True)
+        guide_layout.addWidget(guide_intro)
+
+        guide_items = [
+            (
+                "CPU sorting",
+                "Runs seven sorting algorithms on the selected dataset and "
+                "input pattern. Each gets one warm-up and five timed runs; "
+                "the median time is shown. Useful for comparing sorting-heavy "
+                "work and CPU execution, but not a universal CPU rating."
+            ),
+            (
+                "CPU workloads",
+                "Runs integer and floating-point calculations, SHA-256, "
+                "compression, and physics-like math. The thread setting "
+                "controls how many run concurrently. These resemble parts of "
+                "compute, compression, crypto, and simulation workloads."
+            ),
+            (
+                "GPU",
+                "OpenCL tests measure compute throughput, selected numeric "
+                "precision, GPU memory-copy bandwidth, and shader-style "
+                "per-pixel math. They indicate compute capability and driver "
+                "support; they do not predict game FPS or rendering speed."
+            ),
+            (
+                "System memory",
+                "Writes, copies, and reads an in-memory buffer to estimate "
+                "memory bandwidth. This is relevant to moving large data "
+                "through RAM, but is not a full memory latency or stability "
+                "test."
+            ),
+            (
+                "Storage",
+                "Measures sequential reads and writes plus random 4K reads "
+                "and writes on the selected drive, including IOPS and "
+                "latency. A temporary file is removed afterward. Results "
+                "relate to file access, and can vary with caching or "
+                "background disk activity."
+            ),
+            (
+                "Network",
+                "Transfers data over a loopback connection inside this PC. "
+                "It measures local networking overhead, not Wi-Fi, your "
+                "router, internet connection, or ISP speed."
+            ),
+        ]
+        guide_grid = QGridLayout()
+        guide_grid.setHorizontalSpacing(12)
+        guide_grid.setVerticalSpacing(12)
+        for index, (item_title, item_description) in enumerate(guide_items):
+            item = QFrame()
+            item.setObjectName("BenchmarkGuideItem")
+            item_layout = QVBoxLayout(item)
+            item_layout.setContentsMargins(14, 12, 14, 12)
+            item_layout.setSpacing(7)
+
+            item_heading = QLabel(item_title)
+            item_heading.setObjectName("BenchmarkHelpTitle")
+            item_layout.addWidget(item_heading)
+
+            item_text = QLabel(item_description)
+            item_text.setObjectName("Muted")
+            item_text.setWordWrap(True)
+            item_layout.addWidget(item_text)
+
+            guide_grid.addWidget(item, index // 2, index % 2)
+        guide_layout.addLayout(guide_grid)
+        layout.addWidget(guide_panel)
 
         cpu_panel, cpu_layout = create_section(
             "CPU SORTING",
