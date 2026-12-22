@@ -2,6 +2,10 @@
 
 ## v0.4.3
 
+### Added
+
+- Added the custom SpeedBench application icon.
+
 ### Changed
 
 - Discover OpenCL GPU devices automatically during startup, without blocking

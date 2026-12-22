@@ -73,6 +73,15 @@ from app.core.device_benchmarks import (
     run_storage_benchmark,
 )
 
+def get_app_icon_path():
+    application_folder = Path(
+        getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])
+    )
+    icon_path = application_folder / "assets" / "SpeedBench.ico"
+    if not icon_path.is_file():
+        raise FileNotFoundError(f"SpeedBench icon not found: {icon_path}")
+    return icon_path
+
 
 class DeviceBenchmarkWorker(QThread):
 
@@ -191,6 +200,11 @@ class SpeedBench(QMainWindow):
 
     def __init__(self):
         super().__init__()
+
+        app_icon = QIcon(str(get_app_icon_path()))
+        if app_icon.isNull():
+            raise RuntimeError("Could not load the SpeedBench application icon.")
+        self.setWindowIcon(app_icon)
 
         self.system_info = {
             "cpu_name": "Detecting system...",
@@ -393,6 +407,12 @@ class SpeedBench(QMainWindow):
 
             QLabel#PageTitle {
                 font-size: 27px;
+                font-weight: bold;
+                color: #FFFFFF;
+            }
+
+            QLabel#BenchmarkSectionTitle {
+                font-size: 17px;
                 font-weight: bold;
                 color: #FFFFFF;
             }
@@ -1692,30 +1712,45 @@ class SpeedBench(QMainWindow):
         layout.setContentsMargins(35, 30, 35, 30)
         layout.setSpacing(20)
 
-        title = QLabel("CPU Benchmark")
+        title = QLabel("Benchmarks")
         title.setObjectName("PageTitle")
 
         subtitle = QLabel(
-            "Configure and run sorting performance tests."
+            "Run focused performance tests for your CPU, GPU, memory, "
+            "storage, and network."
         )
         subtitle.setObjectName("Muted")
+        subtitle.setWordWrap(True)
 
         layout.addWidget(title)
         layout.addWidget(subtitle)
 
-        # Dataset selection
-        selection_panel = QFrame()
-        selection_panel.setObjectName("Panel")
+        def create_section(title_text, description=None):
+            panel = QFrame()
+            panel.setObjectName("Panel")
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(22, 20, 22, 20)
+            panel_layout.setSpacing(12)
 
-        selection_layout = QVBoxLayout(selection_panel)
-        selection_layout.setContentsMargins(22, 20, 22, 20)
-        selection_layout.setSpacing(14)
+            heading = QLabel(title_text)
+            heading.setObjectName("BenchmarkSectionTitle")
+            panel_layout.addWidget(heading)
 
-        selection_heading = QLabel("DATASET CONFIGURATION")
-        selection_heading.setObjectName("Muted")
+            if description:
+                description_label = QLabel(description)
+                description_label.setObjectName("Muted")
+                description_label.setWordWrap(True)
+                panel_layout.addWidget(description_label)
 
-        selection_layout.addWidget(selection_heading)
+            return panel, panel_layout
 
+        cpu_panel, cpu_layout = create_section(
+            "CPU SORTING",
+            "Compare sorting algorithms using the same selected datasets."
+        )
+        dataset_heading = QLabel("Datasets")
+        dataset_heading.setObjectName("Muted")
+        cpu_layout.addWidget(dataset_heading)
         self.dataset_checkboxes = {}
 
         dataset_options = [
@@ -1724,53 +1759,34 @@ class SpeedBench(QMainWindow):
             ("10,000,000 numbers (10M)", 10000000)
         ]
 
+        dataset_layout = QVBoxLayout()
+        dataset_layout.setSpacing(8)
         for label, size in dataset_options:
-
             checkbox = QCheckBox(label)
             checkbox.setChecked(True)
-
             self.dataset_checkboxes[size] = checkbox
-            selection_layout.addWidget(checkbox)
+            dataset_layout.addWidget(checkbox)
+        cpu_layout.addLayout(dataset_layout)
 
         selection_note = QLabel(
             "All seven algorithms will run on each selected dataset."
         )
         selection_note.setObjectName("Muted")
+        selection_note.setWordWrap(True)
+        cpu_layout.addWidget(selection_note)
 
-        selection_layout.addWidget(selection_note)
-
-        layout.addWidget(selection_panel)
-
-        # Benchmark configuration
-        config_panel = QFrame()
-        config_panel.setObjectName("Panel")
-
-        config_layout = QVBoxLayout(config_panel)
-        config_layout.setContentsMargins(22, 20, 22, 20)
-
-        config_heading = QLabel("BENCHMARK CONFIGURATION")
-        config_heading.setObjectName("Muted")
-
-        config_layout.addWidget(config_heading)
-
-        config_layout.addWidget(
-            QLabel(
-                "Sorting algorithms: Merge Sort, Quick Sort, Heap Sort, "
-                "std::sort, Shell Sort, Radix Sort, TimSort"
-            )
+        algorithm_summary = QLabel(
+            "Algorithms: Merge Sort, Quick Sort, Heap Sort, std::sort, "
+            "Shell Sort, Radix Sort, TimSort"
         )
-
-        config_layout.addWidget(
-            QLabel("Warm-up runs: 1")
+        algorithm_summary.setObjectName("Muted")
+        algorithm_summary.setWordWrap(True)
+        cpu_layout.addWidget(algorithm_summary)
+        benchmark_method = QLabel(
+            "Warm-up: 1 run  |  Repetitions: 5  |  Result: median time"
         )
-
-        config_layout.addWidget(
-            QLabel("Measured repetitions: 5")
-        )
-
-        config_layout.addWidget(
-            QLabel("Measurement: Median execution time")
-        )
+        benchmark_method.setWordWrap(True)
+        cpu_layout.addWidget(benchmark_method)
 
         pattern_selection = QHBoxLayout()
         pattern_selection.addWidget(QLabel("Input pattern:"))
@@ -1781,9 +1797,9 @@ class SpeedBench(QMainWindow):
             "All algorithms receive the same reproducible dataset. "
             "Nearly sorted data starts sorted with about 1% random swaps."
         )
-        pattern_selection.addWidget(self.input_pattern_selector)
+        pattern_selection.addWidget(self.input_pattern_selector, 1)
         pattern_selection.addStretch()
-        config_layout.addLayout(pattern_selection)
+        cpu_layout.addLayout(pattern_selection)
 
         thread_selection = QHBoxLayout()
         thread_selection.addWidget(QLabel("Threads:"))
@@ -1800,34 +1816,43 @@ class SpeedBench(QMainWindow):
                 thread_count
             )
 
-        thread_selection.addWidget(self.thread_count_selector)
+        thread_selection.addWidget(self.thread_count_selector, 1)
         thread_selection.addStretch()
-        config_layout.addLayout(thread_selection)
+        cpu_layout.addLayout(thread_selection)
 
         self.execution_mode_label = QLabel(
             f"Execution mode: {self.get_execution_mode(1)}"
         )
-        config_layout.addWidget(self.execution_mode_label)
+        self.execution_mode_label.setObjectName("Muted")
+        cpu_layout.addWidget(self.execution_mode_label)
 
         self.thread_count_selector.currentIndexChanged.connect(
             self.update_execution_mode_label
         )
 
-        layout.addWidget(config_panel)
+        self.benchmark_page_button = QPushButton(
+            "Run CPU Sorting Benchmark"
+        )
+        self.benchmark_page_button.setObjectName("RunButton")
+        self.benchmark_page_button.clicked.connect(
+            self.run_selected_benchmarks
+        )
+        cpu_layout.addWidget(self.benchmark_page_button)
+        layout.addWidget(cpu_panel)
 
-        device_panel = QFrame()
-        device_panel.setObjectName("Panel")
-        device_layout = QVBoxLayout(device_panel)
-        device_layout.setContentsMargins(22, 20, 22, 20)
-        device_layout.setSpacing(12)
-
-        device_heading = QLabel("SYSTEM AND DEVICE BENCHMARKS")
-        device_heading.setObjectName("Muted")
-        device_layout.addWidget(device_heading)
+        gpu_panel, gpu_layout = create_section(
+            "GPU",
+            "Run compute, precision, memory, and shader tests on a discovered "
+            "OpenCL GPU."
+        )
 
         gpu_controls = QHBoxLayout()
         self.gpu_device_selector = QComboBox()
-        self.gpu_device_selector.setMinimumWidth(280)
+        self.gpu_device_selector.setMinimumWidth(0)
+        self.gpu_device_selector.setMinimumContentsLength(24)
+        self.gpu_device_selector.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         self.gpu_device_selector.setPlaceholderText("Discover GPU devices")
 
         self.discover_gpu_button = QPushButton("Discover GPUs")
@@ -1835,11 +1860,15 @@ class SpeedBench(QMainWindow):
         self.run_gpu_button = QPushButton("Run GPU Compute Test")
         self.run_gpu_button.clicked.connect(self.start_gpu_benchmark)
 
-        gpu_controls.addWidget(QLabel("GPU:"))
-        gpu_controls.addWidget(self.gpu_device_selector)
-        gpu_controls.addWidget(self.discover_gpu_button)
-        gpu_controls.addWidget(self.run_gpu_button)
-        device_layout.addLayout(gpu_controls)
+        gpu_controls.addWidget(QLabel("Device:"))
+        gpu_controls.addWidget(self.gpu_device_selector, 1)
+        gpu_layout.addLayout(gpu_controls)
+
+        gpu_action_controls = QHBoxLayout()
+        gpu_action_controls.addStretch()
+        gpu_action_controls.addWidget(self.discover_gpu_button)
+        gpu_action_controls.addWidget(self.run_gpu_button)
+        gpu_layout.addLayout(gpu_action_controls)
 
         gpu_extended_controls = QHBoxLayout()
         self.gpu_precision_selector = QComboBox()
@@ -1867,20 +1896,80 @@ class SpeedBench(QMainWindow):
         gpu_extended_controls.addWidget(self.gpu_precision_selector)
         gpu_extended_controls.addWidget(self.run_gpu_precision_button)
         gpu_extended_controls.addStretch()
-        gpu_extended_controls.addWidget(self.run_gpu_memory_button)
-        gpu_extended_controls.addWidget(self.run_gpu_shader_button)
-        device_layout.addLayout(gpu_extended_controls)
+        gpu_layout.addLayout(gpu_extended_controls)
 
-        storage_controls = QHBoxLayout()
+        gpu_extra_controls = QHBoxLayout()
+        gpu_extra_controls.addStretch()
+        gpu_extra_controls.addWidget(self.run_gpu_memory_button)
+        gpu_extra_controls.addWidget(self.run_gpu_shader_button)
+        gpu_layout.addLayout(gpu_extra_controls)
+        layout.addWidget(gpu_panel)
+
+        cpu_workload_panel, cpu_workload_layout = create_section(
+            "CPU WORKLOADS",
+            "Measure integer, floating-point, cryptography, compression, "
+            "and physics workloads."
+        )
+        cpu_workload_controls = QHBoxLayout()
+        self.cpu_workload_iterations = QSpinBox()
+        self.cpu_workload_iterations.setRange(100_000, 10_000_000)
+        self.cpu_workload_iterations.setSingleStep(100_000)
+        self.cpu_workload_iterations.setValue(1_000_000)
+        self.cpu_workload_iterations.setSuffix(" iterations")
+        self.run_cpu_workload_button = QPushButton("Run CPU Workloads")
+        self.run_cpu_workload_button.clicked.connect(
+            self.start_cpu_workload_benchmark
+        )
+        cpu_workload_controls.addWidget(QLabel("Workload size:"))
+        cpu_workload_controls.addWidget(self.cpu_workload_iterations)
+        cpu_workload_controls.addStretch()
+        cpu_workload_controls.addWidget(self.run_cpu_workload_button)
+        cpu_workload_layout.addLayout(cpu_workload_controls)
+        layout.addWidget(cpu_workload_panel)
+
+        memory_panel, memory_layout = create_section(
+            "MEMORY",
+            "Measure system memory read, write, and copy bandwidth."
+        )
+        memory_controls = QHBoxLayout()
+        self.memory_size_selector = QSpinBox()
+        self.memory_size_selector.setRange(16, 1024)
+        self.memory_size_selector.setValue(128)
+        self.memory_size_selector.setSuffix(" MiB")
+        self.run_memory_button = QPushButton("Run Memory Test")
+        self.run_memory_button.clicked.connect(
+            self.start_memory_benchmark
+        )
+
+        memory_controls.addWidget(QLabel("Test size:"))
+        memory_controls.addWidget(self.memory_size_selector)
+        memory_controls.addStretch()
+        memory_controls.addWidget(self.run_memory_button)
+        memory_layout.addLayout(memory_controls)
+        layout.addWidget(memory_panel)
+
+        storage_panel, storage_layout = create_section(
+            "STORAGE",
+            "Choose a drive folder. The test creates and removes a temporary "
+            "file there."
+        )
+        storage_location_controls = QHBoxLayout()
         self.storage_directory_input = QLineEdit(str(Path.home()))
         self.storage_directory_input.setReadOnly(True)
         self.storage_directory_input.setPlaceholderText(
             "Choose a drive folder for a temporary test file"
         )
-        self.storage_directory_button = QPushButton("Choose Drive Folder")
+        self.storage_directory_button = QPushButton("Choose Folder")
         self.storage_directory_button.clicked.connect(
             self.choose_storage_directory
         )
+        storage_location_controls.addWidget(self.storage_directory_input, 1)
+        storage_location_controls.addWidget(self.storage_directory_button)
+        storage_layout.addLayout(storage_location_controls)
+
+        storage_controls = QGridLayout()
+        storage_controls.setHorizontalSpacing(12)
+        storage_controls.setVerticalSpacing(10)
         self.storage_size_selector = QSpinBox()
         self.storage_size_selector.setRange(16, 512)
         self.storage_size_selector.setValue(64)
@@ -1898,50 +1987,21 @@ class SpeedBench(QMainWindow):
         self.run_storage_button.clicked.connect(
             self.start_storage_benchmark
         )
+        storage_controls.addWidget(QLabel("Test size:"), 0, 0)
+        storage_controls.addWidget(self.storage_size_selector, 0, 1)
+        storage_controls.addWidget(QLabel("Queue depth:"), 0, 2)
+        storage_controls.addWidget(self.storage_queue_selector, 0, 3)
+        storage_controls.addWidget(QLabel("4K I/O count:"), 1, 0)
+        storage_controls.addWidget(self.storage_io_count_selector, 1, 1)
+        storage_controls.addWidget(self.run_storage_button, 1, 3)
+        storage_layout.addLayout(storage_controls)
+        layout.addWidget(storage_panel)
 
-        storage_controls.addWidget(QLabel("Storage:"))
-        storage_controls.addWidget(self.storage_directory_input, 1)
-        storage_controls.addWidget(self.storage_directory_button)
-        storage_controls.addWidget(self.storage_size_selector)
-        storage_controls.addWidget(self.storage_queue_selector)
-        storage_controls.addWidget(self.storage_io_count_selector)
-        storage_controls.addWidget(self.run_storage_button)
-        device_layout.addLayout(storage_controls)
-
-        memory_controls = QHBoxLayout()
-        self.memory_size_selector = QSpinBox()
-        self.memory_size_selector.setRange(16, 1024)
-        self.memory_size_selector.setValue(128)
-        self.memory_size_selector.setSuffix(" MiB")
-        self.run_memory_button = QPushButton("Run Memory Test")
-        self.run_memory_button.clicked.connect(
-            self.start_memory_benchmark
+        network_panel, network_layout = create_section(
+            "NETWORK",
+            "Measure loopback transfer performance without using an external "
+            "network connection."
         )
-
-        memory_controls.addWidget(QLabel("Memory:"))
-        memory_controls.addWidget(self.memory_size_selector)
-        memory_controls.addStretch()
-        memory_controls.addWidget(self.run_memory_button)
-        device_layout.addLayout(memory_controls)
-
-        cpu_workload_controls = QHBoxLayout()
-        self.cpu_workload_iterations = QSpinBox()
-        self.cpu_workload_iterations.setRange(100_000, 10_000_000)
-        self.cpu_workload_iterations.setSingleStep(100_000)
-        self.cpu_workload_iterations.setValue(1_000_000)
-        self.cpu_workload_iterations.setSuffix(" iterations")
-        self.run_cpu_workload_button = QPushButton("Run CPU Workloads")
-        self.run_cpu_workload_button.clicked.connect(
-            self.start_cpu_workload_benchmark
-        )
-        cpu_workload_controls.addWidget(QLabel("CPU Workloads:"))
-        cpu_workload_controls.addWidget(
-            self.cpu_workload_iterations
-        )
-        cpu_workload_controls.addStretch()
-        cpu_workload_controls.addWidget(self.run_cpu_workload_button)
-        device_layout.addLayout(cpu_workload_controls)
-
         network_controls = QHBoxLayout()
         self.network_size_selector = QSpinBox()
         self.network_size_selector.setRange(1, 256)
@@ -1952,20 +2012,24 @@ class SpeedBench(QMainWindow):
             self.start_network_benchmark
         )
 
-        network_controls.addWidget(QLabel("Network:"))
+        network_controls.addWidget(QLabel("Transfer size:"))
         network_controls.addWidget(self.network_size_selector)
         network_controls.addStretch()
         network_controls.addWidget(self.run_network_button)
-        device_layout.addLayout(network_controls)
+        network_layout.addLayout(network_controls)
+        layout.addWidget(network_panel)
 
         self.device_benchmark_status = QLabel(
             "GPU testing needs PyOpenCL and an installed OpenCL GPU driver. "
-            "Storage testing uses and removes a temporary file."
+            "Storage tests create and remove a temporary file."
         )
         self.device_benchmark_status.setObjectName("Muted")
         self.device_benchmark_status.setWordWrap(True)
-        device_layout.addWidget(self.device_benchmark_status)
 
+        device_history_panel, device_history_layout = create_section(
+            "DEVICE BENCHMARK HISTORY"
+        )
+        device_history_layout.addWidget(self.device_benchmark_status)
         self.device_benchmark_table = QTableWidget()
         self.device_benchmark_table.setColumnCount(5)
         self.device_benchmark_table.setHorizontalHeaderLabels([
@@ -1977,9 +2041,9 @@ class SpeedBench(QMainWindow):
         self.device_benchmark_table.setEditTriggers(
             QTableWidget.EditTrigger.NoEditTriggers
         )
-        self.device_benchmark_table.setMaximumHeight(180)
-        device_layout.addWidget(self.device_benchmark_table)
-        layout.addWidget(device_panel)
+        self.device_benchmark_table.setMaximumHeight(240)
+        device_history_layout.addWidget(self.device_benchmark_table)
+        layout.addWidget(device_history_panel)
         self.refresh_device_benchmark_history()
 
         # Status panel
@@ -2002,6 +2066,7 @@ class SpeedBench(QMainWindow):
             "Select your datasets and start a benchmark."
         )
         self.benchmark_stage.setObjectName("Muted")
+        self.benchmark_stage.setWordWrap(True)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -2014,19 +2079,6 @@ class SpeedBench(QMainWindow):
         status_layout.addWidget(self.progress_bar)
 
         layout.addWidget(status_panel)
-
-        # Run button
-        self.benchmark_page_button = QPushButton(
-            "Start Selected Benchmark"
-        )
-
-        self.benchmark_page_button.setObjectName("RunButton")
-
-        self.benchmark_page_button.clicked.connect(
-            self.run_selected_benchmarks
-        )
-
-        layout.addWidget(self.benchmark_page_button)
 
         # Online upload button
         self.upload_results_button = QPushButton(
@@ -5140,10 +5192,13 @@ class SpeedBench(QMainWindow):
 if __name__ == "__main__":
 
     app = QApplication(sys.argv)
+    app_icon = QIcon(str(get_app_icon_path()))
+    app.setWindowIcon(app_icon)
 
     splash_pixmap = QPixmap(520, 160)
     splash_pixmap.fill(QColor("#111318"))
     splash = QSplashScreen(splash_pixmap)
+    splash.setWindowIcon(app_icon)
     splash.showMessage(
         "SpeedBench\nDetecting hardware and loading temperatures...",
         Qt.AlignmentFlag.AlignCenter,

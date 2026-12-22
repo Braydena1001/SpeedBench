@@ -11,6 +11,7 @@ from PyInstaller.utils.hooks import collect_all
 PROJECT_FOLDER = Path(SPECPATH).resolve().parent
 
 MAIN_SCRIPT = PROJECT_FOLDER / "app" / "main.py"
+APP_ICON = PROJECT_FOLDER / "assets" / "SpeedBench.ico"
 
 ENGINE_EXECUTABLE = (
     PROJECT_FOLDER
@@ -40,6 +41,11 @@ if not MAIN_SCRIPT.exists():
 if not ENGINE_EXECUTABLE.exists():
     raise FileNotFoundError(
         f"C++ benchmark engine not found: {ENGINE_EXECUTABLE}"
+    )
+
+if not APP_ICON.exists():
+    raise FileNotFoundError(
+        f"SpeedBench icon not found: {APP_ICON}"
     )
 
 
@@ -103,6 +109,7 @@ a = Analysis(
     ],
 
     datas=[
+        (str(APP_ICON), "assets"),
         *matplotlib_datas,
         *keyring_datas,
         *pyopencl_datas,
@@ -153,6 +160,7 @@ exe = EXE(
     strip=False,
     upx=False,
     uac_admin=True,
+    icon=str(APP_ICON),
     console=False,
     disable_windowed_traceback=False,
 )
