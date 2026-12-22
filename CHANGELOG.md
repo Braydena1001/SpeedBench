@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.1
+
+### Added
+
+- Memory write, copy, and sampled read bandwidth benchmarks.
+- Local loopback network transfer benchmarks.
+
 ## v0.4.0
 
 ### Added
