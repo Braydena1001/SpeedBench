@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.3
+
+### Changed
+
+- Discover OpenCL GPU devices automatically during startup, without blocking
+  the interface.
+- Show a startup screen while system specifications, GPU devices, and initial
+  hardware temperatures are loaded; continue after a timeout if GPU discovery
+  is slow.
+- Remove synchronous process-start and shutdown waits from the UI so hardware
+  monitoring and benchmark actions remain responsive.
+- Updated the application, benchmark submissions, and API version to `0.4.3`.
+
 ## v0.4.2
 
 ### Added

@@ -156,11 +156,6 @@ class BenchmarkRunner(QObject):
 
         self.process.start()
 
-        if not self.process.waitForStarted(5000):
-            raise RuntimeError(
-                "Could not start the benchmark engine."
-            )
-
     def is_running(self):
 
         return (
@@ -234,11 +229,6 @@ class BenchmarkRunner(QObject):
             str(thread_count)
         ])
         self.stress_process.start()
-
-        if not self.stress_process.waitForStarted(5000):
-            raise RuntimeError(
-                "Could not start the CPU stress test."
-            )
 
     def stop_stress_test(self):
 
@@ -359,11 +349,6 @@ class BenchmarkRunner(QObject):
         ])
 
         self.visualization_process.start()
-
-        if not self.visualization_process.waitForStarted(5000):
-            raise RuntimeError(
-                "Could not start the visualization engine."
-            )
 
     def visualization_process_finished(
         self,

@@ -40,8 +40,8 @@ from PySide6.QtWidgets import (
 )
 
 from PySide6.QtCore import Qt, QSettings, QTimer, QThread, QProcess, Signal
-from PySide6.QtGui import QAction, QIcon
-from PySide6.QtWidgets import QSystemTrayIcon, QMenu
+from PySide6.QtGui import QAction, QColor, QIcon, QPixmap
+from PySide6.QtWidgets import QSystemTrayIcon, QMenu, QSplashScreen
 
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -62,7 +62,6 @@ from app.core.database import SpeedBenchDatabase
 from app.core.api_client import SpeedBenchAPI
 from app.core.settings import get_bool_setting
 from app.core.device_benchmarks import (
-    GPUBackendUnavailable,
     get_gpu_devices,
     run_gpu_benchmark,
     run_gpu_memory_benchmark,
@@ -93,9 +92,23 @@ class DeviceBenchmarkWorker(QThread):
             self.failed.emit(self.benchmark_type, str(error))
 
 
+class SystemInfoWorker(QThread):
+
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.completed.emit(get_system_info())
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class SpeedBench(QMainWindow):
 
-    BENCHMARK_VERSION = "0.4.2"
+    startup_ready = Signal()
+
+    BENCHMARK_VERSION = "0.4.3"
     THEMES = {
         "Dark": {
             "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",
@@ -179,7 +192,34 @@ class SpeedBench(QMainWindow):
     def __init__(self):
         super().__init__()
 
-        self.system_info = get_system_info()
+        self.system_info = {
+            "cpu_name": "Detecting system...",
+            "physical_cores": 1,
+            "logical_threads": 1,
+            "total_ram": 0,
+            "os_name": "Unknown",
+            "os_version": "Unknown",
+            "os_build": "",
+            "architecture": "Unknown",
+            "computer_name": "Unknown",
+            "manufacturer": "Unknown",
+            "model": "Unknown",
+            "motherboard": {},
+            "bios": {},
+            "gpus": [],
+            "disks": [],
+            "network_adapters": [],
+            "boot_time": "",
+        }
+        self.system_info_ready = False
+        self.system_info_worker = None
+        self.close_after_system_info = False
+        self.startup_complete = False
+        self.startup_system_info_complete = False
+        self.startup_temperatures_complete = False
+        self.startup_gpu_discovery_complete = False
+        self.gpu_discovery_worker = None
+        self.close_after_gpu_discovery = False
         self.database = SpeedBenchDatabase()
         self.benchmark_runner = BenchmarkRunner(self)
 
@@ -204,12 +244,40 @@ class SpeedBench(QMainWindow):
         self.hardware_sensor_keys = {
             category: [] for category in self.hardware_sensor_categories
         }
+        self.hardware_monitor_restart_requested = False
         self.hardware_monitor_process = QProcess(self)
+        self.hardware_monitor_process.started.connect(
+            self.hardware_monitor_started
+        )
+        self.hardware_monitor_process.finished.connect(
+            self.hardware_monitor_finished
+        )
+        self.hardware_monitor_process.errorOccurred.connect(
+            self.hardware_monitor_error
+        )
         self.hardware_monitor_process.readyReadStandardOutput.connect(
             self.read_hardware_monitor_output
         )
         self.hardware_monitor_process.readyReadStandardError.connect(
             self.read_hardware_monitor_error
+        )
+        self.hardware_monitor_stop_timer = QTimer(self)
+        self.hardware_monitor_stop_timer.setSingleShot(True)
+        self.hardware_monitor_stop_timer.setInterval(3000)
+        self.hardware_monitor_stop_timer.timeout.connect(
+            self.kill_hardware_monitor
+        )
+        self.hardware_monitor_startup_timer = QTimer(self)
+        self.hardware_monitor_startup_timer.setSingleShot(True)
+        self.hardware_monitor_startup_timer.setInterval(10000)
+        self.hardware_monitor_startup_timer.timeout.connect(
+            self.hardware_monitor_startup_timeout
+        )
+        self.gpu_discovery_startup_timer = QTimer(self)
+        self.gpu_discovery_startup_timer.setSingleShot(True)
+        self.gpu_discovery_startup_timer.setInterval(10000)
+        self.gpu_discovery_startup_timer.timeout.connect(
+            self.gpu_discovery_startup_timeout
         )
 
         # Remember which benchmark the visualization trace belongs to.
@@ -235,6 +303,9 @@ class SpeedBench(QMainWindow):
         self.benchmark_runner.visualization_finished.connect(
             self.handle_visualization_finished
         )
+        self.benchmark_runner.visualization_process.errorOccurred.connect(
+            self.visualization_process_error
+        )
 
         self.benchmark_runner.stress_output_received.connect(
             self.handle_stress_output
@@ -242,6 +313,9 @@ class SpeedBench(QMainWindow):
 
         self.benchmark_runner.stress_finished.connect(
             self.handle_stress_finished
+        )
+        self.benchmark_runner.stress_process.errorOccurred.connect(
+            self.stress_process_error
         )
 
         self.dataset_sizes = [
@@ -565,6 +639,27 @@ class SpeedBench(QMainWindow):
         self.apply_theme(self.current_theme)
         self.setup_tray()
 
+    def start_initialization(self):
+        self.hardware_monitor_startup_timer.start()
+        self.gpu_discovery_startup_timer.start()
+        self.start_system_info_refresh()
+        self.start_hardware_monitor()
+        self.discover_gpus()
+
+    def check_startup_ready(self):
+        if (
+            self.startup_complete
+            or not self.startup_system_info_complete
+            or not self.startup_temperatures_complete
+            or not self.startup_gpu_discovery_complete
+        ):
+            return
+
+        self.startup_complete = True
+        self.hardware_monitor_startup_timer.stop()
+        self.gpu_discovery_startup_timer.stop()
+        self.startup_ready.emit()
+
     # =================================================
     # DASHBOARD
     # =================================================
@@ -600,21 +695,21 @@ class SpeedBench(QMainWindow):
         cpu_heading = QLabel("PROCESSOR")
         cpu_heading.setObjectName("Muted")
 
-        cpu_name = QLabel(self.system_info["cpu_name"])
-        cpu_name.setStyleSheet(
+        self.dashboard_cpu_name = QLabel(self.system_info["cpu_name"])
+        self.dashboard_cpu_name.setStyleSheet(
             "font-size: 21px; font-weight: bold;"
         )
 
-        cpu_specs = QLabel(
+        self.dashboard_cpu_specs = QLabel(
             f'{self.system_info["physical_cores"]} Physical Cores  |  '
             f'{self.system_info["logical_threads"]} Logical Threads  |  '
             f'{self.system_info["total_ram"]} GB RAM'
         )
-        cpu_specs.setObjectName("Muted")
+        self.dashboard_cpu_specs.setObjectName("Muted")
 
         cpu_layout.addWidget(cpu_heading)
-        cpu_layout.addWidget(cpu_name)
-        cpu_layout.addWidget(cpu_specs)
+        cpu_layout.addWidget(self.dashboard_cpu_name)
+        cpu_layout.addWidget(self.dashboard_cpu_specs)
 
         layout.addWidget(cpu_panel)
 
@@ -848,11 +943,23 @@ class SpeedBench(QMainWindow):
         layout.addWidget(title)
         layout.addWidget(subtitle)
 
-        refresh_button = QPushButton("Refresh System Information")
-        refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        refresh_button.setFixedWidth(230)
-        refresh_button.clicked.connect(self.refresh_system_specs)
-        layout.addWidget(refresh_button)
+        controls = QHBoxLayout()
+        self.system_info_refresh_button = QPushButton(
+            "Refresh System Information"
+        )
+        self.system_info_refresh_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.system_info_refresh_button.setFixedWidth(230)
+        self.system_info_refresh_button.clicked.connect(
+            self.start_system_info_refresh
+        )
+        controls.addWidget(self.system_info_refresh_button)
+        self.system_specs_status = QLabel("Detecting system information...")
+        self.system_specs_status.setObjectName("Muted")
+        controls.addWidget(self.system_specs_status)
+        controls.addStretch()
+        layout.addLayout(controls)
 
         panel = QFrame()
         panel.setObjectName("Panel")
@@ -896,8 +1003,6 @@ class SpeedBench(QMainWindow):
 
         if not hasattr(self, "system_specs_table"):
             return
-
-        self.system_info = get_system_info()
 
         rows = [
             ("Operating System", "Name", self.system_info.get("os_name", "Unknown")),
@@ -993,6 +1098,104 @@ class SpeedBench(QMainWindow):
                 self.system_specs_table.setItem(row, column, item)
 
         self.system_specs_table.resizeRowsToContents()
+
+    def start_system_info_refresh(self):
+        if (
+            self.system_info_worker is not None
+            and self.system_info_worker.isRunning()
+        ):
+            return
+
+        self.system_specs_status.setText("Detecting system information...")
+        self.system_info_refresh_button.setEnabled(False)
+        worker = SystemInfoWorker(self)
+        worker.completed.connect(self.system_info_loaded)
+        worker.failed.connect(self.system_info_failed)
+        worker.finished.connect(self.system_info_worker_finished)
+        worker.finished.connect(worker.deleteLater)
+        self.system_info_worker = worker
+        worker.start()
+
+    def system_info_loaded(self, system_info):
+        self.system_info = system_info
+        self.system_info_ready = True
+        self.dashboard_cpu_name.setText(system_info["cpu_name"])
+        self.dashboard_cpu_specs.setText(
+            f'{system_info["physical_cores"]} Physical Cores  |  '
+            f'{system_info["logical_threads"]} Logical Threads  |  '
+            f'{system_info["total_ram"]} GB RAM'
+        )
+
+        self.latest_merge_time = self.database.get_latest_merge_result(
+            system_info["cpu_name"]
+        )
+        self.best_merge_time = self.database.get_best_merge_result(
+            system_info["cpu_name"]
+        )
+        self.latest_merge_label.setText(
+            self.format_time(self.latest_merge_time)
+        )
+        self.best_merge_label.setText(
+            self.format_time(self.best_merge_time)
+        )
+
+        logical_threads = max(
+            1,
+            min(512, int(system_info.get("logical_threads") or 1)),
+        )
+        thread_options = [
+            (self.get_thread_option_label(count), count)
+            for count in range(1, logical_threads + 1)
+        ]
+        self.populate_thread_selector_options(
+            self.thread_count_selector,
+            thread_options,
+        )
+        self.populate_thread_selector_options(
+            self.stress_thread_selector,
+            thread_options,
+        )
+        chart_options = [
+            (self.get_execution_mode(count), self.get_execution_mode(count))
+            for count in range(1, logical_threads + 1)
+        ]
+        chart_options.append(("All modes", "All modes"))
+        self.populate_thread_selector_options(
+            self.chart_thread_filter,
+            chart_options,
+        )
+
+        self.refresh_system_specs()
+        self.refresh_performance_chart()
+        self.system_specs_status.setText("System information updated.")
+        self.startup_system_info_complete = True
+        self.check_startup_ready()
+
+    def system_info_failed(self, message):
+        self.system_specs_status.setText(
+            f"Could not detect system information: {message}"
+        )
+        self.startup_system_info_complete = True
+        self.check_startup_ready()
+
+    def system_info_worker_finished(self):
+        self.system_info_worker = None
+        self.system_info_refresh_button.setEnabled(True)
+        if self.close_after_system_info:
+            self.close_after_system_info = False
+            QTimer.singleShot(0, self.close)
+
+    @staticmethod
+    def populate_thread_selector_options(selector, options):
+        selected_value = selector.currentData()
+        signals_were_blocked = selector.blockSignals(True)
+        selector.clear()
+        for label, value in options:
+            selector.addItem(label, value)
+
+        selected_index = selector.findData(selected_value)
+        selector.setCurrentIndex(max(0, selected_index))
+        selector.blockSignals(signals_were_blocked)
 
     def create_hardware_monitor_page(self):
 
@@ -1103,8 +1306,14 @@ class SpeedBench(QMainWindow):
         return scroll_area
 
     def refresh_hardware_monitor(self):
+        self.hardware_monitor_restart_requested = True
         self.stop_hardware_monitor()
-        self.start_hardware_monitor()
+        if (
+            self.hardware_monitor_process.state()
+            == QProcess.ProcessState.NotRunning
+        ):
+            self.hardware_monitor_restart_requested = False
+            self.start_hardware_monitor()
 
     def start_hardware_monitor(self):
         if (
@@ -1118,21 +1327,25 @@ class SpeedBench(QMainWindow):
             self.hardware_monitor_status.setText(
                 "Temperature sensor helper is unavailable."
             )
-            self.hardware_sensor_table.setRowCount(0)
+            for category, table in self.hardware_sensor_tables.items():
+                table.setRowCount(0)
+                table.setVisible(False)
+                self.hardware_sensor_empty_labels[category].setText(
+                    "Sensor helper is unavailable."
+                )
+                self.hardware_sensor_empty_labels[category].setVisible(True)
+                self.hardware_sensor_keys[category] = []
+            self.startup_temperatures_complete = True
+            self.check_startup_ready()
             return
 
         self.hardware_monitor_output = ""
         self.hardware_monitor_process.setProgram(str(executable))
         self.hardware_monitor_process.setArguments([])
         self.hardware_monitor_process.start()
-        if self.hardware_monitor_process.waitForStarted(5000):
-            self.hardware_monitor_status.setText(
-                "Live hardware sensor helper running."
-            )
-        else:
-            self.hardware_monitor_status.setText(
-                "Could not start the temperature sensor helper."
-            )
+        self.hardware_monitor_status.setText(
+            "Starting hardware sensor helper..."
+        )
 
     def stop_hardware_monitor(self):
         if (
@@ -1140,9 +1353,56 @@ class SpeedBench(QMainWindow):
             != QProcess.ProcessState.NotRunning
         ):
             self.hardware_monitor_process.terminate()
-            if not self.hardware_monitor_process.waitForFinished(3000):
-                self.hardware_monitor_process.kill()
-                self.hardware_monitor_process.waitForFinished(3000)
+            self.hardware_monitor_stop_timer.start()
+
+    def kill_hardware_monitor(self):
+        if (
+            self.hardware_monitor_process.state()
+            != QProcess.ProcessState.NotRunning
+        ):
+            self.hardware_monitor_process.kill()
+
+    def hardware_monitor_started(self):
+        self.hardware_monitor_status.setText(
+            "Live hardware sensor helper running."
+        )
+
+    def hardware_monitor_finished(self, exit_code, exit_status):
+        self.hardware_monitor_stop_timer.stop()
+        if not self.startup_temperatures_complete:
+            self.startup_temperatures_complete = True
+            self.check_startup_ready()
+
+        if self.hardware_monitor_restart_requested:
+            self.hardware_monitor_restart_requested = False
+            if self.pages.currentIndex() == 2:
+                self.start_hardware_monitor()
+                return
+
+        if self.pages.currentIndex() == 2:
+            self.hardware_monitor_status.setText(
+                "Hardware sensor helper stopped."
+            )
+
+    def hardware_monitor_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.hardware_monitor_stop_timer.stop()
+            self.hardware_monitor_status.setText(
+                "Could not start the temperature sensor helper: "
+                f"{self.hardware_monitor_process.errorString()}"
+            )
+            self.startup_temperatures_complete = True
+            self.check_startup_ready()
+
+    def hardware_monitor_startup_timeout(self):
+        if self.startup_temperatures_complete:
+            return
+
+        self.hardware_monitor_status.setText(
+            "Sensor readings are delayed; monitoring will continue."
+        )
+        self.startup_temperatures_complete = True
+        self.check_startup_ready()
 
     def read_hardware_monitor_output(self):
         data = bytes(
@@ -1162,6 +1422,9 @@ class SpeedBench(QMainWindow):
         sensors = parse_hardware_monitor_sensors(line)
         if sensors is not None:
             self.update_hardware_sensor_table(sensors)
+            self.startup_temperatures_complete = True
+            self.hardware_monitor_startup_timer.stop()
+            self.check_startup_ready()
 
     def read_hardware_monitor_error(self):
         data = bytes(
@@ -2085,6 +2348,15 @@ class SpeedBench(QMainWindow):
 
     def start_stress_test(self):
 
+        if not self.system_info_ready:
+            QMessageBox.information(
+                self,
+                "System Information Loading",
+                "Wait for system detection to finish before starting a "
+                "CPU stress test.",
+            )
+            return
+
         if self.benchmark_runner.is_running():
             QMessageBox.warning(
                 self,
@@ -2112,6 +2384,7 @@ class SpeedBench(QMainWindow):
             self.stress_thread_selector.currentData()
         )
         self.stress_stop_requested = False
+        self.close_after_stress = False
         self.stress_output_buffer = ""
         if self.stress_duration_seconds is None:
             self.stress_progress.setRange(0, 0)
@@ -2194,6 +2467,7 @@ class SpeedBench(QMainWindow):
 
         if was_stopped:
             self.stress_status_label.setText("Stopped")
+            self.close_after_stress_if_requested()
             return
 
         if success:
@@ -2216,11 +2490,37 @@ class SpeedBench(QMainWindow):
             return
 
         self.stress_status_label.setText("Failed")
+        if self.close_after_stress:
+            self.close_after_stress_if_requested()
+            return
         QMessageBox.critical(
             self,
             "CPU Stress Test Failed",
             f"The stress-test engine exited with code {exit_code}."
         )
+
+    def stress_process_error(self, error):
+        if error != self.benchmark_runner.stress_process.ProcessError.FailedToStart:
+            return
+
+        self.reset_stress_controls()
+        self.stress_status_label.setText("Failed to start")
+        if self.close_after_stress:
+            self.close_after_stress_if_requested()
+            return
+
+        QMessageBox.critical(
+            self,
+            "CPU Stress Test Error",
+            self.benchmark_runner.stress_process.errorString(),
+        )
+
+    def close_after_stress_if_requested(self):
+        if not self.close_after_stress:
+            return
+
+        self.close_after_stress = False
+        QTimer.singleShot(0, self.close)
 
     def reset_stress_controls(self):
 
@@ -2244,20 +2544,31 @@ class SpeedBench(QMainWindow):
         return f"{minutes:02}:{seconds:02}"
 
     def discover_gpus(self):
+        if (
+            self.gpu_discovery_worker is not None
+            and self.gpu_discovery_worker.isRunning()
+        ):
+            return
 
         self.discover_gpu_button.setEnabled(False)
+        self.discover_gpu_button.setText("Discovering...")
+        self.gpu_device_selector.clear()
         self.device_benchmark_status.setText(
             "Looking for OpenCL GPU devices..."
         )
-        QApplication.processEvents()
+        worker = DeviceBenchmarkWorker(
+            "GPU Discovery",
+            get_gpu_devices,
+            self,
+        )
+        worker.completed.connect(self.gpu_discovery_completed)
+        worker.failed.connect(self.gpu_discovery_failed)
+        worker.finished.connect(self.gpu_discovery_finished)
+        worker.finished.connect(worker.deleteLater)
+        self.gpu_discovery_worker = worker
+        worker.start()
 
-        try:
-            devices = get_gpu_devices()
-        except GPUBackendUnavailable as error:
-            self.device_benchmark_status.setText(str(error))
-            self.discover_gpu_button.setEnabled(True)
-            return
-
+    def gpu_discovery_completed(self, benchmark_type, devices):
         self.gpu_device_selector.clear()
         for gpu in devices:
             self.gpu_device_selector.addItem(
@@ -2266,7 +2577,6 @@ class SpeedBench(QMainWindow):
                 gpu["device"]
             )
 
-        self.discover_gpu_button.setEnabled(True)
         if devices:
             self.device_benchmark_status.setText(
                 f"Found {len(devices)} OpenCL GPU device(s)."
@@ -2276,6 +2586,31 @@ class SpeedBench(QMainWindow):
                 "No OpenCL GPU found. Install PyOpenCL and your GPU "
                 "vendor's OpenCL driver to enable GPU tests."
             )
+
+    def gpu_discovery_failed(self, benchmark_type, message):
+        self.gpu_device_selector.clear()
+        self.device_benchmark_status.setText(message)
+
+    def gpu_discovery_finished(self):
+        self.gpu_discovery_worker = None
+        self.discover_gpu_button.setEnabled(True)
+        self.discover_gpu_button.setText("Discover GPUs")
+        self.startup_gpu_discovery_complete = True
+        self.check_startup_ready()
+        if self.close_after_gpu_discovery:
+            self.close_after_gpu_discovery = False
+            QTimer.singleShot(0, self.close)
+
+    def gpu_discovery_startup_timeout(self):
+        if self.startup_gpu_discovery_complete:
+            return
+
+        self.device_benchmark_status.setText(
+            "GPU discovery is taking longer than expected; it will "
+            "continue in the background."
+        )
+        self.startup_gpu_discovery_complete = True
+        self.check_startup_ready()
 
     def choose_storage_directory(self):
 
@@ -2697,6 +3032,15 @@ class SpeedBench(QMainWindow):
 
     def start_benchmark(self, dataset_sizes):
 
+        if not self.system_info_ready:
+            QMessageBox.information(
+                self,
+                "System Information Loading",
+                "Wait for system detection to finish before starting a "
+                "CPU benchmark.",
+            )
+            return
+
         if self.benchmark_runner.is_running():
             return
 
@@ -3002,6 +3346,16 @@ class SpeedBench(QMainWindow):
 
         self.change_page(6)
 
+    def visualization_process_error(self, error):
+        if (
+            error
+            == self.benchmark_runner.visualization_process.ProcessError.FailedToStart
+        ):
+            self.handle_visualization_finished(
+                False,
+                self.benchmark_runner.visualization_process.errorString(),
+            )
+
     # =================================================
     # LIVE OUTPUT
     # =================================================
@@ -3125,6 +3479,20 @@ class SpeedBench(QMainWindow):
             )
 
     def benchmark_process_error(self, error):
+
+        if error == self.benchmark_runner.process.ProcessError.FailedToStart:
+            self.benchmark_hang_timer.stop()
+            self.reset_benchmark_controls()
+            self.benchmark_status.setText("Failed")
+            self.benchmark_stage.setText(
+                "Could not start the benchmark engine."
+            )
+            QMessageBox.critical(
+                self,
+                "Benchmark Engine Error",
+                self.benchmark_runner.process.errorString(),
+            )
+            return
 
         if error == self.benchmark_runner.process.ProcessError.Crashed:
             self.benchmark_hang_timer.stop()
@@ -3436,6 +3804,15 @@ class SpeedBench(QMainWindow):
     # =================================================
 
     def upload_benchmark_results(self):
+
+        if not self.system_info_ready:
+            QMessageBox.warning(
+                self,
+                "System Information Loading",
+                "Wait for system detection to finish before uploading "
+                "benchmark results.",
+            )
+            return
 
         if not self.last_benchmark_results:
 
@@ -4698,10 +5075,28 @@ class SpeedBench(QMainWindow):
             )
             return
 
+        if (
+            self.system_info_worker is not None
+            and self.system_info_worker.isRunning()
+        ):
+            self.close_after_system_info = True
+            event.ignore()
+            return
+
+        if (
+            self.gpu_discovery_worker is not None
+            and self.gpu_discovery_worker.isRunning()
+        ):
+            self.close_after_gpu_discovery = True
+            event.ignore()
+            return
+
         if self.benchmark_runner.is_stress_running():
             self.stress_stop_requested = True
+            self.close_after_stress = True
             self.benchmark_runner.stop_stress_test()
-            self.benchmark_runner.stress_process.waitForFinished(5000)
+            event.ignore()
+            return
 
         event.accept()
 
@@ -4746,7 +5141,26 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
 
+    splash_pixmap = QPixmap(520, 160)
+    splash_pixmap.fill(QColor("#111318"))
+    splash = QSplashScreen(splash_pixmap)
+    splash.showMessage(
+        "SpeedBench\nDetecting hardware and loading temperatures...",
+        Qt.AlignmentFlag.AlignCenter,
+        QColor("#E8EAF0"),
+    )
+    splash.show()
+    app.processEvents()
+
     window = SpeedBench()
-    window.show()
+
+    def show_main_window():
+        window.show()
+        splash.finish(window)
+
+    window.startup_ready.connect(show_main_window)
+    window.start_initialization()
+    if window.startup_complete:
+        show_main_window()
 
     sys.exit(app.exec())

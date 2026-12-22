@@ -33,6 +33,8 @@ provide elevated access for hardware sensors and other system information.
 The Hardware Monitor page displays CPU, GPU, drive, and RAM temperatures in
 separate sections using the bundled LibreHardwareMonitor sensor helper.
 Availability and accuracy depend on the hardware and sensor-driver support.
+On startup, SpeedBench loads system specifications and the first available
+temperature readings before showing the main window.
 
 I will admit to using AI to help me get started on the project and helping me find errors in my code and finding similar projects to see how others coded it. 
 The online database and leaderboards are on a free trial which is why the online leaderboards will take a minute to load. The app will stop responding, just wait a few seconds and it should load. The server shuts down after 30 seconds of inactivity.
@@ -48,7 +50,8 @@ nonzero minimums.
 
 The CPU Benchmark page also includes GPU compute and storage tests. GPU tests
 use OpenCL and require a working OpenCL driver for the GPU. PyOpenCL is
-included in the application dependencies and packaged builds.
+included in the application dependencies and packaged builds. GPU devices
+are discovered automatically at startup; use Discover GPUs to rescan.
 Storage tests write a temporary random-data file (16-512 MiB) to a folder you
 select, flush it to disk, measure sequential reads, and remove the file when
 complete. Read speeds may be affected by the operating-system file cache.
