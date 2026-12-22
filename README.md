@@ -30,9 +30,9 @@ close anything.
 
 SpeedBench requests administrator permission when it opens so Windows can
 provide elevated access for hardware sensors and other system information.
-The Hardware Monitor page displays CPU temperature readings from the bundled
-LibreHardwareMonitor sensor helper. Sensor availability still depends on the
-motherboard, Windows sensor drivers, and hardware support.
+The Hardware Monitor page displays CPU, GPU, drive, and RAM temperatures in
+separate sections using the bundled LibreHardwareMonitor sensor helper.
+Availability and accuracy depend on the hardware and sensor-driver support.
 
 I will admit to using AI to help me get started on the project and helping me find errors in my code and finding similar projects to see how others coded it. 
 The online database and leaderboards are on a free trial which is why the online leaderboards will take a minute to load. The app will stop responding, just wait a few seconds and it should load. The server shuts down after 30 seconds of inactivity.

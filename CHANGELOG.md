@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.4.2
+
+### Added
+
+- Expanded storage benchmarks with 4K random read/write IOPS, latency
+  percentiles, and configurable queue depth.
+- Added GPU precision, memory-bandwidth, and shader benchmarks for supported
+  OpenCL devices.
+- Added integer, floating-point, cryptographic, compression, and physics CPU
+  workload benchmarks.
+- Added local percentile ranking, overall category scoring helpers, saved
+  benchmark profiles, and baseline regression comparisons.
+
+### Changed
+
+- Simplified hardware monitoring into CPU, GPU, drive, and RAM temperature
+  sections; filtered invalid readings and sensor thresholds.
+- Updated the application, benchmark submissions, and API version to `0.4.2`.
+
 ## v0.4.1
 
 ### Added

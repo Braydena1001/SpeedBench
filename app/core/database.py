@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import statistics
 import math
+import json
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -141,6 +142,17 @@ class SpeedBenchDatabase:
                     metric_two_name TEXT NOT NULL DEFAULT '',
                     metric_two_value REAL,
                     details TEXT NOT NULL DEFAULT ''
+                )
+            """)
+
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS benchmark_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    profile_date TEXT NOT NULL,
+                    hardware_json TEXT NOT NULL,
+                    settings_json TEXT NOT NULL,
+                    results_json TEXT NOT NULL
                 )
             """)
 
@@ -885,6 +897,54 @@ class SpeedBenchDatabase:
             for row in rows
         ]
 
+    def save_benchmark_profile(self, name, hardware, settings, results):
+        if not str(name).strip():
+            raise ValueError("Profile name cannot be empty.")
+        profile_date = datetime.now().isoformat(timespec="seconds")
+        with self.connect() as connection:
+            cursor = connection.execute("""
+                INSERT INTO benchmark_profiles (
+                    name,
+                    profile_date,
+                    hardware_json,
+                    settings_json,
+                    results_json
+                )
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                str(name).strip(),
+                profile_date,
+                json.dumps(hardware, sort_keys=True),
+                json.dumps(settings, sort_keys=True),
+                json.dumps(results, sort_keys=True),
+            ))
+            return cursor.lastrowid
+
+    def get_benchmark_profiles(self):
+        with self.connect() as connection:
+            rows = connection.execute("""
+                SELECT
+                    id,
+                    name,
+                    profile_date,
+                    hardware_json,
+                    settings_json,
+                    results_json
+                FROM benchmark_profiles
+                ORDER BY id DESC
+            """).fetchall()
+        return [
+            {
+                "id": row[0],
+                "name": row[1],
+                "profile_date": row[2],
+                "hardware": json.loads(row[3]),
+                "settings": json.loads(row[4]),
+                "results": json.loads(row[5]),
+            }
+            for row in rows
+        ]
+
     def get_result_count(self):
 
         with self.connect() as connection:
@@ -1038,5 +1098,13 @@ class SpeedBenchDatabase:
 
         for rank, result in enumerate(leaderboard, start=1):
             result["rank"] = rank
+            if len(leaderboard) == 1:
+                result["percentile"] = 100.0
+            else:
+                result["percentile"] = (
+                    100.0
+                    * (len(leaderboard) - rank)
+                    / (len(leaderboard) - 1)
+                )
 
         return leaderboard

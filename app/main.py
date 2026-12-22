@@ -3,6 +3,7 @@ import json
 import sys
 import re
 import math
+import platform
 import tempfile
 import statistics
 from pathlib import Path
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
     QFrame,
     QStackedWidget,
     QMessageBox,
@@ -46,9 +48,12 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from app.system.hardware import get_system_info
 from app.system.hardware_monitor import (
+    MAX_TEMPERATURE_CELSIUS,
     format_temperature,
     get_hardware_monitor_executable,
+    take_latest_complete_hardware_monitor_line,
     parse_hardware_monitor_line,
+    parse_hardware_monitor_sensors,
 )
 from app.system.processes import get_top_processes_by_memory
 from app.core.benchmark import BenchmarkRunner
@@ -60,6 +65,10 @@ from app.core.device_benchmarks import (
     GPUBackendUnavailable,
     get_gpu_devices,
     run_gpu_benchmark,
+    run_gpu_memory_benchmark,
+    run_gpu_precision_benchmark,
+    run_gpu_shader_benchmark,
+    run_cpu_workload_benchmark,
     run_memory_benchmark,
     run_network_benchmark,
     run_storage_benchmark,
@@ -86,7 +95,7 @@ class DeviceBenchmarkWorker(QThread):
 
 class SpeedBench(QMainWindow):
 
-    BENCHMARK_VERSION = "0.4.1"
+    BENCHMARK_VERSION = "0.4.2"
     THEMES = {
         "Dark": {
             "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",
@@ -189,6 +198,12 @@ class SpeedBench(QMainWindow):
         self.force_quit_requested = False
         self.device_workers = []
         self.hardware_monitor_output = ""
+        self.hardware_sensor_categories = ("CPU", "GPU", "Drive", "RAM")
+        self.hardware_sensor_tables = {}
+        self.hardware_sensor_empty_labels = {}
+        self.hardware_sensor_keys = {
+            category: [] for category in self.hardware_sensor_categories
+        }
         self.hardware_monitor_process = QProcess(self)
         self.hardware_monitor_process.readyReadStandardOutput.connect(
             self.read_hardware_monitor_output
@@ -992,7 +1007,7 @@ class SpeedBench(QMainWindow):
         title = QLabel("Hardware Monitor")
         title.setObjectName("PageTitle")
         subtitle = QLabel(
-            "Live CPU temperature readings."
+            "Live CPU, GPU, drive, and RAM temperatures."
         )
         subtitle.setObjectName("Muted")
         layout.addWidget(title)
@@ -1010,44 +1025,74 @@ class SpeedBench(QMainWindow):
         refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh_button.clicked.connect(self.refresh_hardware_monitor)
         controls.addWidget(refresh_button)
+        controls.addWidget(QLabel("Temperature alert:"))
+        self.hardware_temperature_threshold = QDoubleSpinBox()
+        self.hardware_temperature_threshold.setRange(30, 150)
+        self.hardware_temperature_threshold.setValue(85)
+        self.hardware_temperature_threshold.setSuffix(" °C")
+        controls.addWidget(self.hardware_temperature_threshold)
         layout.addLayout(controls)
 
-        panel = QFrame()
-        panel.setObjectName("Panel")
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(12, 12, 12, 12)
+        sections_layout = QGridLayout()
+        sections_layout.setHorizontalSpacing(16)
+        sections_layout.setVerticalSpacing(16)
+        for index, category in enumerate(self.hardware_sensor_categories):
+            section = QFrame()
+            section.setObjectName("Panel")
+            section_layout = QVBoxLayout(section)
+            section_layout.setContentsMargins(12, 12, 12, 12)
 
-        self.hardware_sensor_table = QTableWidget()
-        self.hardware_sensor_table.setColumnCount(3)
-        self.hardware_sensor_table.setHorizontalHeaderLabels([
-            "Hardware",
-            "Temperature Sensor",
-            "Temperature",
-        ])
-        self.hardware_sensor_table.setEditTriggers(
-            QTableWidget.EditTrigger.NoEditTriggers
-        )
-        self.hardware_sensor_table.setSelectionBehavior(
-            QTableWidget.SelectionBehavior.SelectRows
-        )
-        self.hardware_sensor_table.setAlternatingRowColors(True)
-        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
-        )
-        self.hardware_sensor_table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents
-        )
-        panel_layout.addWidget(self.hardware_sensor_table)
-        layout.addWidget(panel)
+            heading = QLabel(category)
+            heading_font = heading.font()
+            heading_font.setBold(True)
+            heading.setFont(heading_font)
+            section_layout.addWidget(heading)
+
+            table = QTableWidget()
+            table.setColumnCount(3)
+            table.setHorizontalHeaderLabels([
+                "Hardware",
+                "Sensor",
+                "Temp",
+            ])
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(
+                QTableWidget.SelectionBehavior.SelectRows
+            )
+            table.setAlternatingRowColors(True)
+            table.verticalHeader().setSectionResizeMode(
+                QHeaderView.ResizeMode.Fixed
+            )
+            table.verticalHeader().setDefaultSectionSize(24)
+            table.horizontalHeader().setSectionResizeMode(
+                0, QHeaderView.ResizeMode.Stretch
+            )
+            table.horizontalHeader().setSectionResizeMode(
+                1, QHeaderView.ResizeMode.Stretch
+            )
+            table.horizontalHeader().setSectionResizeMode(
+                2, QHeaderView.ResizeMode.ResizeToContents
+            )
+            table.setMinimumHeight(76)
+            table.setMaximumHeight(156)
+            table.setVisible(False)
+            section_layout.addWidget(table)
+
+            empty_label = QLabel("Waiting for readings...")
+            empty_label.setObjectName("Muted")
+            section_layout.addWidget(empty_label)
+            self.hardware_sensor_tables[category] = table
+            self.hardware_sensor_empty_labels[category] = empty_label
+            sections_layout.addWidget(section, index // 2, index % 2)
+
+        layout.addLayout(sections_layout)
 
         note = QLabel(
-            "Temperature readings depend on LibreHardwareMonitor support "
-            "and Windows sensor access. If a reading is unavailable, try "
-            "running SpeedBench as administrator. Sensor and driver support "
-            "may also vary by system."
+            "Sensor readings depend on LibreHardwareMonitor support and "
+            "Windows sensor access. Temperature alerts are advisory; "
+            "sensor availability "
+            "and accuracy vary by hardware. Readings outside 0-150 °C are "
+            "shown as unavailable."
         )
         note.setObjectName("Muted")
         note.setWordWrap(True)
@@ -1106,13 +1151,17 @@ class SpeedBench(QMainWindow):
         text = data.decode(errors="replace")
         self.hardware_monitor_output += text
 
-        while "\n" in self.hardware_monitor_output:
-            line, self.hardware_monitor_output = (
-                self.hardware_monitor_output.split("\n", 1)
+        line, self.hardware_monitor_output = (
+            take_latest_complete_hardware_monitor_line(
+                self.hardware_monitor_output
             )
-            sensors = parse_hardware_monitor_line(line)
-            if sensors is not None:
-                self.update_hardware_sensor_table(sensors)
+        )
+        if line is None:
+            return
+
+        sensors = parse_hardware_monitor_sensors(line)
+        if sensors is not None:
+            self.update_hardware_sensor_table(sensors)
 
     def read_hardware_monitor_error(self):
         data = bytes(
@@ -1125,22 +1174,83 @@ class SpeedBench(QMainWindow):
             )
 
     def update_hardware_sensor_table(self, sensors):
-        self.hardware_sensor_table.setRowCount(len(sensors))
-        for row, sensor in enumerate(sensors):
+        grouped_sensors = {
+            category: [] for category in self.hardware_sensor_categories
+        }
+        alert_sensors = []
+        for sensor in sensors:
+            category = sensor.get("category")
+            if category not in grouped_sensors:
+                continue
+
+            hardware = sensor.get("hardware", "Unknown")
+            name = sensor.get("name", "Unknown")
+            sensor_key = (
+                f'{category}:{hardware}:{name}'
+            )
+            value = sensor.get("value")
+            valid_temperature = (
+                isinstance(value, (int, float))
+                and math.isfinite(value)
+                and 0 < value <= MAX_TEMPERATURE_CELSIUS
+            )
+            if valid_temperature:
+                if value >= self.hardware_temperature_threshold.value():
+                    alert_sensors.append(
+                        f'{sensor_key} ({value:g} '
+                        f'{sensor.get("unit", "°C")})'
+                    )
+
             values = [
-                str(sensor.get("hardware", "Unknown")),
-                str(sensor.get("name", "Unknown")),
+                str(hardware),
+                str(name),
                 format_temperature(sensor),
             ]
-            for column, value_text in enumerate(values):
-                item = QTableWidgetItem(value_text)
-                if column == 2:
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight
-                        | Qt.AlignmentFlag.AlignVCenter
-                    )
-                self.hardware_sensor_table.setItem(row, column, item)
-        self.hardware_sensor_table.resizeRowsToContents()
+            grouped_sensors[category].append((sensor_key, values))
+
+        for category, rows in grouped_sensors.items():
+            table = self.hardware_sensor_tables[category]
+            sensor_keys = [sensor_key for sensor_key, _ in rows]
+            rebuild_rows = sensor_keys != self.hardware_sensor_keys[category]
+            table.setUpdatesEnabled(False)
+            try:
+                if rebuild_rows:
+                    table.setRowCount(len(rows))
+                    for row, (_, values) in enumerate(rows):
+                        for column, value_text in enumerate(values):
+                            item = QTableWidgetItem(value_text)
+                            if column == 2:
+                                item.setTextAlignment(
+                                    Qt.AlignmentFlag.AlignRight
+                                    | Qt.AlignmentFlag.AlignVCenter
+                                )
+                            table.setItem(row, column, item)
+                    self.hardware_sensor_keys[category] = sensor_keys
+                else:
+                    for row, (_, values) in enumerate(rows):
+                        item = table.item(row, 2)
+                        if item is not None and item.text() != values[2]:
+                            item.setText(values[2])
+            finally:
+                table.setUpdatesEnabled(True)
+
+            has_sensors = bool(rows)
+            table.setVisible(has_sensors)
+            empty_label = self.hardware_sensor_empty_labels[category]
+            empty_label.setVisible(not has_sensors)
+            if not has_sensors:
+                empty_label.setText("No readings available.")
+
+        if alert_sensors:
+            self.hardware_monitor_status.setText(
+                "Temperature alert: " + ", ".join(alert_sensors)
+            )
+            self.hardware_monitor_status.setStyleSheet("color: #F04438;")
+        else:
+            self.hardware_monitor_status.setText(
+                "Live hardware sensor helper running."
+            )
+            self.hardware_monitor_status.setStyleSheet("")
 
     def create_process_memory_page(self):
 
@@ -1468,6 +1578,36 @@ class SpeedBench(QMainWindow):
         gpu_controls.addWidget(self.run_gpu_button)
         device_layout.addLayout(gpu_controls)
 
+        gpu_extended_controls = QHBoxLayout()
+        self.gpu_precision_selector = QComboBox()
+        self.gpu_precision_selector.addItems([
+            "FP32",
+            "FP16",
+            "FP64",
+            "INT32",
+        ])
+        self.run_gpu_precision_button = QPushButton(
+            "Run Precision Test"
+        )
+        self.run_gpu_precision_button.clicked.connect(
+            self.start_gpu_precision_benchmark
+        )
+        self.run_gpu_memory_button = QPushButton("Run GPU Memory Test")
+        self.run_gpu_memory_button.clicked.connect(
+            self.start_gpu_memory_benchmark
+        )
+        self.run_gpu_shader_button = QPushButton("Run Shader Test")
+        self.run_gpu_shader_button.clicked.connect(
+            self.start_gpu_shader_benchmark
+        )
+        gpu_extended_controls.addWidget(QLabel("Precision:"))
+        gpu_extended_controls.addWidget(self.gpu_precision_selector)
+        gpu_extended_controls.addWidget(self.run_gpu_precision_button)
+        gpu_extended_controls.addStretch()
+        gpu_extended_controls.addWidget(self.run_gpu_memory_button)
+        gpu_extended_controls.addWidget(self.run_gpu_shader_button)
+        device_layout.addLayout(gpu_extended_controls)
+
         storage_controls = QHBoxLayout()
         self.storage_directory_input = QLineEdit(str(Path.home()))
         self.storage_directory_input.setReadOnly(True)
@@ -1482,6 +1622,15 @@ class SpeedBench(QMainWindow):
         self.storage_size_selector.setRange(16, 512)
         self.storage_size_selector.setValue(64)
         self.storage_size_selector.setSuffix(" MiB")
+        self.storage_queue_selector = QSpinBox()
+        self.storage_queue_selector.setRange(1, 32)
+        self.storage_queue_selector.setValue(1)
+        self.storage_queue_selector.setPrefix("Queue ")
+        self.storage_io_count_selector = QSpinBox()
+        self.storage_io_count_selector.setRange(1024, 100_000)
+        self.storage_io_count_selector.setSingleStep(1024)
+        self.storage_io_count_selector.setValue(4096)
+        self.storage_io_count_selector.setSuffix(" 4K I/O")
         self.run_storage_button = QPushButton("Run Storage Test")
         self.run_storage_button.clicked.connect(
             self.start_storage_benchmark
@@ -1491,6 +1640,8 @@ class SpeedBench(QMainWindow):
         storage_controls.addWidget(self.storage_directory_input, 1)
         storage_controls.addWidget(self.storage_directory_button)
         storage_controls.addWidget(self.storage_size_selector)
+        storage_controls.addWidget(self.storage_queue_selector)
+        storage_controls.addWidget(self.storage_io_count_selector)
         storage_controls.addWidget(self.run_storage_button)
         device_layout.addLayout(storage_controls)
 
@@ -1509,6 +1660,24 @@ class SpeedBench(QMainWindow):
         memory_controls.addStretch()
         memory_controls.addWidget(self.run_memory_button)
         device_layout.addLayout(memory_controls)
+
+        cpu_workload_controls = QHBoxLayout()
+        self.cpu_workload_iterations = QSpinBox()
+        self.cpu_workload_iterations.setRange(100_000, 10_000_000)
+        self.cpu_workload_iterations.setSingleStep(100_000)
+        self.cpu_workload_iterations.setValue(1_000_000)
+        self.cpu_workload_iterations.setSuffix(" iterations")
+        self.run_cpu_workload_button = QPushButton("Run CPU Workloads")
+        self.run_cpu_workload_button.clicked.connect(
+            self.start_cpu_workload_benchmark
+        )
+        cpu_workload_controls.addWidget(QLabel("CPU Workloads:"))
+        cpu_workload_controls.addWidget(
+            self.cpu_workload_iterations
+        )
+        cpu_workload_controls.addStretch()
+        cpu_workload_controls.addWidget(self.run_cpu_workload_button)
+        device_layout.addLayout(cpu_workload_controls)
 
         network_controls = QHBoxLayout()
         self.network_size_selector = QSpinBox()
@@ -2138,17 +2307,80 @@ class SpeedBench(QMainWindow):
             lambda: run_gpu_benchmark(device)
         )
 
+    def start_gpu_precision_benchmark(self):
+        device = self.gpu_device_selector.currentData()
+        if device is None:
+            QMessageBox.information(
+                self,
+                "No GPU Selected",
+                "Discover and select an OpenCL GPU first.",
+            )
+            return
+        precision = self.gpu_precision_selector.currentText()
+        self.run_gpu_precision_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            f"Running {precision} GPU precision benchmark..."
+        )
+        self.start_device_benchmark(
+            "GPU Precision",
+            lambda: run_gpu_precision_benchmark(device, precision),
+        )
+
+    def start_gpu_memory_benchmark(self):
+        device = self.gpu_device_selector.currentData()
+        if device is None:
+            QMessageBox.information(
+                self,
+                "No GPU Selected",
+                "Discover and select an OpenCL GPU first.",
+            )
+            return
+        self.run_gpu_memory_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            "Running GPU memory bandwidth benchmark..."
+        )
+        self.start_device_benchmark(
+            "GPU Memory",
+            lambda: run_gpu_memory_benchmark(device),
+        )
+
+    def start_gpu_shader_benchmark(self):
+        device = self.gpu_device_selector.currentData()
+        if device is None:
+            QMessageBox.information(
+                self,
+                "No GPU Selected",
+                "Discover and select an OpenCL GPU first.",
+            )
+            return
+        self.run_gpu_shader_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            "Running GPU shader benchmark..."
+        )
+        self.start_device_benchmark(
+            "GPU Shader",
+            lambda: run_gpu_shader_benchmark(device),
+        )
+
     def start_storage_benchmark(self):
 
         directory = self.storage_directory_input.text().strip()
         size_mib = self.storage_size_selector.value()
+        queue_depth = self.storage_queue_selector.value()
+        random_io_count = self.storage_io_count_selector.value()
         self.run_storage_button.setEnabled(False)
         self.device_benchmark_status.setText(
-            f"Running {size_mib} MiB storage benchmark in {directory}..."
+            f"Running {size_mib} MiB storage benchmark in {directory} "
+            f"with queue depth {queue_depth}..."
         )
         self.start_device_benchmark(
             "Storage",
-            lambda: run_storage_benchmark(directory, size_mib)
+            lambda: run_storage_benchmark(
+                directory,
+                size_mib,
+                random_io_count=random_io_count,
+                queue_depth=queue_depth,
+            )
         )
 
     def start_memory_benchmark(self):
@@ -2173,6 +2405,22 @@ class SpeedBench(QMainWindow):
         self.start_device_benchmark(
             "Network",
             lambda: run_network_benchmark(size_mib)
+        )
+
+    def start_cpu_workload_benchmark(self):
+        iterations = self.cpu_workload_iterations.value()
+        thread_count = self.thread_count_selector.currentData()
+        self.run_cpu_workload_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            f"Running integer, floating, crypto, compression, and "
+            f"physics workloads..."
+        )
+        self.start_device_benchmark(
+            "CPU Workloads",
+            lambda: run_cpu_workload_benchmark(
+                iterations,
+                thread_count,
+            ),
         )
 
     def start_device_benchmark(self, benchmark_type, benchmark):
@@ -2215,6 +2463,87 @@ class SpeedBench(QMainWindow):
                 f'({result["duration_ms"]:.2f} ms)'
             )
             self.run_gpu_button.setEnabled(True)
+        elif benchmark_type == "GPU Precision":
+            self.database.save_device_benchmark(
+                device_type="GPU",
+                device_name=result["device_name"],
+                location="",
+                metric_one_name=result["score_name"],
+                metric_one_value=result["score"],
+                metric_two_name="Duration (ms)",
+                metric_two_value=result["duration_ms"],
+                details=(
+                    f'{result["precision"]} precision; '
+                    f'{result["item_count"]:,} work items; '
+                    f'{result["rounds"]} rounds'
+                ),
+            )
+            self.device_benchmark_status.setText(
+                f'{result["device_name"]}: {result["precision"]} '
+                f'{result["score"]:.2f} {result["score_name"]} '
+                f'({result["duration_ms"]:.2f} ms)'
+            )
+            self.run_gpu_precision_button.setEnabled(True)
+        elif benchmark_type == "GPU Memory":
+            self.database.save_device_benchmark(
+                device_type="GPU",
+                device_name=result["device_name"],
+                location="",
+                metric_one_name="Memory MiB/s",
+                metric_one_value=result["bandwidth_mib_s"],
+                metric_two_name="Duration (ms)",
+                metric_two_value=result["duration_ms"],
+                details=f'{result["size_mib"]} MiB GPU memory copy',
+            )
+            self.device_benchmark_status.setText(
+                f'{result["device_name"]}: GPU memory copy '
+                f'{result["bandwidth_mib_s"]:,.1f} MiB/s '
+                f'({result["duration_ms"]:.2f} ms)'
+            )
+            self.run_gpu_memory_button.setEnabled(True)
+        elif benchmark_type == "GPU Shader":
+            self.database.save_device_benchmark(
+                device_type="GPU",
+                device_name=result["device_name"],
+                location="",
+                metric_one_name="Shader score",
+                metric_one_value=result["score"],
+                metric_two_name="Duration (ms)",
+                metric_two_value=result["duration_ms"],
+                details=(
+                    f'{result["width"]}x{result["height"]} shader workload'
+                ),
+            )
+            self.device_benchmark_status.setText(
+                f'{result["device_name"]}: shader {result["score"]:,.1f} '
+                f'({result["duration_ms"]:.2f} ms)'
+            )
+            self.run_gpu_shader_button.setEnabled(True)
+        elif benchmark_type == "CPU Workloads":
+            self.database.save_device_benchmark(
+                device_type="CPU",
+                device_name=platform.processor() or "System CPU",
+                location="",
+                metric_one_name="Integer Mops/s",
+                metric_one_value=result["integer_score"],
+                metric_two_name="Floating Mops/s",
+                metric_two_value=result["floating_score"],
+                details=(
+                    f'{result["iterations"]:,} iterations; '
+                    f'{result["thread_count"]} workload threads; '
+                    f'crypto {result["crypto_mib_s"]:,.1f} MiB/s; '
+                    f'compression {result["compression_mib_s"]:,.1f} MiB/s; '
+                    f'physics {result["physics_score"]:,.1f} Mops/s'
+                ),
+            )
+            self.device_benchmark_status.setText(
+                f'CPU workloads: integer {result["integer_score"]:,.1f} Mops/s, '
+                f'floating {result["floating_score"]:,.1f} Mops/s, '
+                f'crypto {result["crypto_mib_s"]:,.1f} MiB/s, '
+                f'compression {result["compression_mib_s"]:,.1f} MiB/s, '
+                f'physics {result["physics_score"]:,.1f} Mops/s'
+            )
+            self.run_cpu_workload_button.setEnabled(True)
         elif benchmark_type == "Storage":
             directory = result["directory"]
             device_name = Path(directory).anchor or directory
@@ -2226,11 +2555,24 @@ class SpeedBench(QMainWindow):
                 metric_one_value=result["write_mib_s"],
                 metric_two_name="Read MiB/s",
                 metric_two_value=result["read_mib_s"],
-                details=f'{result["size_mib"]} MiB temporary file'
+                details=(
+                    f'{result["size_mib"]} MiB temporary file; '
+                    f'queue depth {result["queue_depth"]}; '
+                    f'{result["random_io_count"]:,} 4K I/O; '
+                    f'random read {result["random_read_iops"]:,.0f} IOPS '
+                    f'(p95 {result["random_read_latency_p95_ms"]:.3f} ms), '
+                    f'random write {result["random_write_iops"]:,.0f} IOPS '
+                    f'(p95 {result["random_write_latency_p95_ms"]:.3f} ms)'
+                )
             )
             self.device_benchmark_status.setText(
                 f'{directory}: write {result["write_mib_s"]:.1f} MiB/s, '
                 f'read {result["read_mib_s"]:.1f} MiB/s. '
+                f'4K random read {result["random_read_iops"]:,.0f} IOPS '
+                f'(p95 {result["random_read_latency_p95_ms"]:.3f} ms), '
+                f'random write {result["random_write_iops"]:,.0f} IOPS '
+                f'(p95 {result["random_write_latency_p95_ms"]:.3f} ms), '
+                f'queue depth {result["queue_depth"]}. '
                 "Temporary test file removed."
             )
             self.run_storage_button.setEnabled(True)
@@ -2277,12 +2619,20 @@ class SpeedBench(QMainWindow):
 
         if benchmark_type == "GPU":
             self.run_gpu_button.setEnabled(True)
+        elif benchmark_type == "GPU Precision":
+            self.run_gpu_precision_button.setEnabled(True)
+        elif benchmark_type == "GPU Memory":
+            self.run_gpu_memory_button.setEnabled(True)
+        elif benchmark_type == "GPU Shader":
+            self.run_gpu_shader_button.setEnabled(True)
         elif benchmark_type == "Storage":
             self.run_storage_button.setEnabled(True)
         elif benchmark_type == "Memory":
             self.run_memory_button.setEnabled(True)
         elif benchmark_type == "Network":
             self.run_network_button.setEnabled(True)
+        elif benchmark_type == "CPU Workloads":
+            self.run_cpu_workload_button.setEnabled(True)
         self.device_benchmark_status.setText(
             f"{benchmark_type} benchmark failed: {message}"
         )
@@ -3548,13 +3898,14 @@ class SpeedBench(QMainWindow):
         layout.addWidget(self.online_warning_label)
 
         self.leaderboard_table = QTableWidget()
-        self.leaderboard_table.setColumnCount(4)
+        self.leaderboard_table.setColumnCount(5)
 
         self.leaderboard_table.setHorizontalHeaderLabels([
             "Rank",
             "Processor",
             "Median Time",
-            "Sessions"
+            "Sessions",
+            "Percentile",
         ])
 
         self.leaderboard_table.horizontalHeader().setSectionResizeMode(
@@ -3660,7 +4011,8 @@ class SpeedBench(QMainWindow):
                     str(result["rank"]),
                     result["cpu_name"],
                     f'{result["median_time"]:.4f} ms',
-                    str(result["test_count"])
+                    str(result["test_count"]),
+                    f'{result.get("percentile", 100):.1f}%'
                 ]
 
                 for column, value in enumerate(values):

@@ -6,6 +6,8 @@ namespace SpeedBenchHardwareMonitor;
 
 internal class Program
 {
+    private const float MaximumTemperatureCelsius = 150;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
@@ -17,7 +19,11 @@ internal class Program
     {
         var computer = new Computer
         {
-            IsCpuEnabled = true
+            IsCpuEnabled = true,
+            IsGpuEnabled = true,
+            IsMotherboardEnabled = true,
+            IsMemoryEnabled = true,
+            IsStorageEnabled = true
         };
 
         try
@@ -40,24 +46,10 @@ internal class Program
 
                     foreach (var hardware in computer.Hardware)
                     {
-                        if (hardware.HardwareType != HardwareType.Cpu)
-                            continue;
+                        AddTemperatureSensors(sensors, hardware);
 
-                        foreach (var sensor in hardware.Sensors)
-                        {
-                            sensors.Add(new
-                            {
-                                hardware = hardware.Name,
-                                name = sensor.Name,
-                                type = sensor.SensorType.ToString(),
-
-                                value = sensor.Value.HasValue
-                                    ? (double?)Math.Round(sensor.Value.Value, 2)
-                                    : null,
-
-                                unit = GetUnit(sensor.SensorType)
-                            });
-                        }
+                        foreach (var subHardware in hardware.SubHardware)
+                            AddTemperatureSensors(sensors, subHardware);
                     }
 
                     var output = new
@@ -86,18 +78,70 @@ internal class Program
         }
     }
 
-    private static string GetUnit(SensorType type)
+    private static void AddTemperatureSensors(
+        List<object> sensors,
+        IHardware hardware)
     {
-        return type switch
+        string? category = GetHardwareCategory(hardware.HardwareType);
+        if (category is null)
+            return;
+
+        foreach (ISensor sensor in hardware.Sensors)
         {
-            SensorType.Temperature => "°C",
-            SensorType.Clock => "MHz",
-            SensorType.Load => "%",
-            SensorType.Power => "W",
-            SensorType.Voltage => "V",
-            SensorType.Fan => "RPM",
-            _ => ""
-        };
+            if (sensor.SensorType != SensorType.Temperature
+                || IsTemperatureThreshold(sensor.Name))
+            {
+                continue;
+            }
+
+            sensors.Add(new
+            {
+                category,
+                hardware = hardware.Name,
+                hardwareType = hardware.HardwareType.ToString(),
+                name = sensor.Name,
+                type = sensor.SensorType.ToString(),
+                value = GetSensorValue(sensor),
+                unit = "°C"
+            });
+        }
+    }
+
+    private static string? GetHardwareCategory(HardwareType type)
+    {
+        string typeName = type.ToString();
+        if (string.Equals(typeName, "Cpu", StringComparison.OrdinalIgnoreCase))
+            return "CPU";
+        if (typeName.StartsWith("Gpu", StringComparison.OrdinalIgnoreCase))
+            return "GPU";
+        if (string.Equals(typeName, "Storage", StringComparison.OrdinalIgnoreCase))
+            return "Drive";
+        if (string.Equals(typeName, "Memory", StringComparison.OrdinalIgnoreCase))
+            return "RAM";
+        return null;
+    }
+
+    private static bool IsTemperatureThreshold(string name)
+    {
+        return name.Contains("limit", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("threshold", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("warning", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("critical", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("resolution", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double? GetSensorValue(ISensor sensor)
+    {
+        if (sensor.Value is not float value || !float.IsFinite(value))
+            return null;
+
+        if (sensor.SensorType == SensorType.Temperature
+            && (value <= 0 || value > MaximumTemperatureCelsius))
+        {
+            return null;
+        }
+
+        return Math.Round(value, 2);
     }
 }
 
