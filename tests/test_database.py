@@ -17,6 +17,27 @@ class BenchmarkHistoryTransferTests(unittest.TestCase):
         database.migrate_old_results()
         return database
 
+    def test_benchmark_profiles_can_be_renamed_and_deleted(self):
+        with tempfile.TemporaryDirectory() as local_app_data:
+            database = self.create_database(local_app_data)
+            profile_id = database.save_benchmark_profile(
+                "Before",
+                {"cpu_name": "Example CPU"},
+                {"thread_count": 1},
+                {"Merge Sort (1M)": 10.0},
+            )
+
+            database.rename_benchmark_profile(profile_id, "After")
+            profiles = database.get_benchmark_profiles()
+            self.assertEqual(profiles[0]["name"], "After")
+            self.assertEqual(
+                profiles[0]["results"]["Merge Sort (1M)"],
+                10.0,
+            )
+
+            database.delete_benchmark_profile(profile_id)
+            self.assertEqual(database.get_benchmark_profiles(), [])
+
     def test_export_import_round_trip_is_idempotent(self):
         with tempfile.TemporaryDirectory() as source_dir:
             source = self.create_database(source_dir)

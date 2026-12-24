@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Added a Benchmark Profiles page for saving named benchmark snapshots,
+  loading saved benchmark settings, renaming or deleting profiles, and
+  comparing current CPU and device results against a baseline.
+- Added throughput-based, open-ended category scores to the Dashboard.
+- Added HTML benchmark report export with hardware, environment, sensor,
+  settings, score, and result details.
+- Added live temperature summaries to CPU stress tests and cancellation
+  controls for CPU sorting and focused device benchmarks.
+- Added battery, AC-power, and Windows power-plan context for reports.
+- Added a sidebar update check using the GitHub latest-release API.
+
 ## v0.4.4
 
 ### Added

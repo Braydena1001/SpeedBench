@@ -43,6 +43,26 @@ The Local leaderboard lets you export and import your complete benchmark
 history as a SpeedBench JSON file. Importing the same file more than once
 skips runs already present in local history.
 
+The Profiles page saves named snapshots of hardware specifications, benchmark
+settings, and completed CPU/device benchmark results. Saved profiles can
+restore the benchmark theme, thread count, and input pattern, while the
+comparison table highlights improvements, regressions, missing values, and
+changes within a selectable threshold.
+
+The Dashboard shows open-ended category scores in points for CPU, GPU,
+memory, storage, and network benchmarks. Points are derived from measured
+throughput; they are not percentages or rankings against local history.
+Category points use different test metrics and should not be compared across
+categories.
+HTML reports include system and environment context, live sensor summaries,
+benchmark settings, category scores, and results.
+
+CPU, CPU stress, and focused device benchmarks can be cancelled while running.
+The CPU stress page refreshes available temperature readings and the app
+records battery, AC, and Windows power-plan context for reports.
+
+Use "Check for Updates" in the sidebar to query the latest GitHub release.
+
 The CPU leaderboard can be filtered by processor name, minimum physical-core
 count, and minimum installed memory. Local results record those hardware
 details for new runs; older history without hardware metadata will not match

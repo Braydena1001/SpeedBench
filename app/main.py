@@ -6,6 +6,8 @@ import math
 import platform
 import tempfile
 import statistics
+import webbrowser
+import requests
 from pathlib import Path
 from datetime import datetime
 
@@ -61,6 +63,13 @@ from app.core.benchmark_patterns import BENCHMARK_INPUT_PATTERNS
 from app.core.database import SpeedBenchDatabase
 from app.core.api_client import SpeedBenchAPI
 from app.core.settings import get_bool_setting
+from app.core.profiles import compare_benchmark_profiles
+from app.core.scoring import (
+    get_overall_category_scores,
+    sorting_score_points,
+)
+from app.core.reports import write_html_benchmark_report
+from app.core.environment import get_power_environment
 from app.core.device_benchmarks import (
     get_gpu_devices,
     run_gpu_benchmark,
@@ -96,6 +105,9 @@ class DeviceBenchmarkWorker(QThread):
     def run(self):
         try:
             result = self.benchmark()
+            if self.isInterruptionRequested():
+                self.failed.emit(self.benchmark_type, "Cancelled")
+                return
             self.completed.emit(self.benchmark_type, result)
         except Exception as error:
             self.failed.emit(self.benchmark_type, str(error))
@@ -244,6 +256,7 @@ class SpeedBench(QMainWindow):
         self.last_benchmark_results = None
         self.last_submission_id = None
         self.last_benchmark_thread_count = None
+        self.benchmark_cancel_requested = False
         self.current_thread_count = 1
         self.visualization_trace_path = None
         self.stress_duration_seconds = 60
@@ -308,6 +321,11 @@ class SpeedBench(QMainWindow):
         self.benchmark_hang_timer.setSingleShot(True)
         self.benchmark_hang_timer.timeout.connect(
             self.benchmark_process_hang
+        )
+        self.stress_sensor_timer = QTimer(self)
+        self.stress_sensor_timer.setInterval(2000)
+        self.stress_sensor_timer.timeout.connect(
+            self.refresh_stress_sensor_summary
         )
 
         self.benchmark_runner.output_received.connect(
@@ -612,6 +630,7 @@ class SpeedBench(QMainWindow):
             ("Visualizer", 7),
             ("Process Memory", 8),
             ("Settings", 9),
+            ("Profiles", 10),
         ]
 
         self.nav_buttons = []
@@ -643,6 +662,12 @@ class SpeedBench(QMainWindow):
 
         sidebar_layout.addWidget(version)
 
+        self.check_updates_button = QPushButton("Check for Updates")
+        self.check_updates_button.clicked.connect(
+            self.check_for_application_updates
+        )
+        sidebar_layout.addWidget(self.check_updates_button)
+
         # Pages
         self.pages.addWidget(self.create_dashboard())
         self.pages.addWidget(self.create_system_specs_page())
@@ -662,6 +687,7 @@ class SpeedBench(QMainWindow):
             theme_callback=self.apply_theme
         )
         self.pages.addWidget(self.settings_page)
+        self.pages.addWidget(self.create_profiles_page())
 
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.pages)
@@ -745,6 +771,27 @@ class SpeedBench(QMainWindow):
 
         layout.addWidget(cpu_panel)
 
+        environment = get_power_environment()
+        battery_text = (
+            f"{environment['battery_percent']:.1f}%"
+            if environment["battery_present"] and environment["battery_percent"] is not None
+            else "Not detected"
+        )
+        ac_text = (
+            "AC connected"
+            if environment["power_plugged"] is True
+            else "Battery mode"
+            if environment["power_plugged"] is False
+            else "Unknown"
+        )
+        environment_label = QLabel(
+            f"POWER CONTEXT — {ac_text} | Battery: {battery_text} | "
+            f'Power plan: {environment["power_plan"]}'
+        )
+        environment_label.setObjectName("Muted")
+        environment_label.setWordWrap(True)
+        layout.addWidget(environment_label)
+
         # Statistics
         stats_layout = QHBoxLayout()
 
@@ -809,6 +856,19 @@ class SpeedBench(QMainWindow):
         stats_layout.addWidget(tests_panel)
 
         layout.addLayout(stats_layout)
+
+        scores_panel = QFrame()
+        scores_panel.setObjectName("Panel")
+        scores_layout = QVBoxLayout(scores_panel)
+        scores_layout.setContentsMargins(22, 20, 22, 20)
+        scores_layout.setSpacing(10)
+        scores_heading = QLabel("BENCHMARK CATEGORY SCORES (POINTS)")
+        scores_heading.setObjectName("Muted")
+        scores_layout.addWidget(scores_heading)
+        self.dashboard_category_scores_layout = QHBoxLayout()
+        scores_layout.addLayout(self.dashboard_category_scores_layout)
+        layout.addWidget(scores_panel)
+        self.refresh_overall_category_scores()
 
         # Latest results
         results_panel = QFrame()
@@ -948,6 +1008,34 @@ class SpeedBench(QMainWindow):
         scroll_area.setWidget(page)
 
         return scroll_area
+
+    def refresh_overall_category_scores(self):
+        if not hasattr(self, "dashboard_category_scores_layout"):
+            return
+        while self.dashboard_category_scores_layout.count():
+            item = self.dashboard_category_scores_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        scores = get_overall_category_scores(
+            self.database.get_all_history(),
+            self.database.get_device_benchmarks(),
+            self.last_benchmark_results,
+        )
+        for category, score in scores.items():
+            panel = QFrame()
+            panel.setObjectName("Panel")
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(12, 10, 12, 10)
+            heading = QLabel(category)
+            heading.setObjectName("Muted")
+            value = QLabel("Not run" if score is None else f"{score:,.0f} pts")
+            value.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            value.setStyleSheet("font-size: 18px; font-weight: bold;")
+            panel_layout.addWidget(heading)
+            panel_layout.addWidget(value)
+            self.dashboard_category_scores_layout.addWidget(panel)
 
     # =================================================
     # SYSTEM SPECS
@@ -2120,11 +2208,21 @@ class SpeedBench(QMainWindow):
         )
         self.device_benchmark_status.setObjectName("Muted")
         self.device_benchmark_status.setWordWrap(True)
+        self.stop_device_benchmark_button = QPushButton(
+            "Cancel Running Device Benchmark"
+        )
+        self.stop_device_benchmark_button.setEnabled(False)
+        self.stop_device_benchmark_button.clicked.connect(
+            self.stop_running_device_benchmark
+        )
 
         device_history_panel, device_history_layout = create_section(
             "DEVICE BENCHMARK HISTORY"
         )
         device_history_layout.addWidget(self.device_benchmark_status)
+        device_history_layout.addWidget(
+            self.stop_device_benchmark_button
+        )
         self.device_benchmark_table = QTableWidget()
         self.device_benchmark_table.setColumnCount(5)
         self.device_benchmark_table.setHorizontalHeaderLabels([
@@ -2140,6 +2238,7 @@ class SpeedBench(QMainWindow):
         device_history_layout.addWidget(self.device_benchmark_table)
         layout.addWidget(device_history_panel)
         self.refresh_device_benchmark_history()
+        self.refresh_overall_category_scores()
 
         # Status panel
         status_panel = QFrame()
@@ -2175,6 +2274,14 @@ class SpeedBench(QMainWindow):
 
         layout.addWidget(status_panel)
 
+        self.stop_benchmark_button = QPushButton("Stop Running Benchmark")
+        self.stop_benchmark_button.setObjectName("StopButton")
+        self.stop_benchmark_button.setEnabled(False)
+        self.stop_benchmark_button.clicked.connect(
+            self.stop_running_benchmark
+        )
+        layout.addWidget(self.stop_benchmark_button)
+
         # Online upload button
         self.upload_results_button = QPushButton(
             "Upload Results to Online Leaderboard"
@@ -2192,6 +2299,12 @@ class SpeedBench(QMainWindow):
         )
 
         layout.addWidget(self.upload_results_button)
+
+        self.export_report_button = QPushButton("Export HTML Benchmark Report")
+        self.export_report_button.clicked.connect(
+            self.export_html_benchmark_report
+        )
+        layout.addWidget(self.export_report_button)
 
         # C++ sorting visualization
         visualization_panel = QFrame()
@@ -2448,6 +2561,12 @@ class SpeedBench(QMainWindow):
         status_layout.addWidget(status_heading)
         status_layout.addWidget(self.stress_status_label)
         status_layout.addWidget(self.stress_progress)
+        self.stress_sensor_label = QLabel(
+            "Temperature sensors: waiting for a live reading."
+        )
+        self.stress_sensor_label.setObjectName("Muted")
+        self.stress_sensor_label.setWordWrap(True)
+        status_layout.addWidget(self.stress_sensor_label)
         layout.addWidget(status_panel)
 
         buttons = QHBoxLayout()
@@ -2475,6 +2594,51 @@ class SpeedBench(QMainWindow):
     # =================================================
     # BENCHMARK START
     # =================================================
+
+    def get_stress_sensor_summary(self):
+        summary = {}
+        for category in ("CPU", "GPU", "Drive", "RAM"):
+            table = self.hardware_sensor_tables.get(category)
+            if table is None:
+                continue
+            readings = []
+            for row in range(table.rowCount()):
+                hardware_item = table.item(row, 0)
+                name_item = table.item(row, 1)
+                value_item = table.item(row, 2)
+                if hardware_item and name_item and value_item:
+                    readings.append(
+                        "{} / {}: {}".format(
+                            hardware_item.text(),
+                            name_item.text(),
+                            value_item.text(),
+                        )
+                    )
+            if readings:
+                summary[category] = "; ".join(readings)
+        return summary
+
+    def refresh_stress_sensor_summary(self):
+        if not hasattr(self, "stress_sensor_label"):
+            return
+        summary = self.get_stress_sensor_summary()
+        if not summary:
+            self.stress_sensor_label.setText(
+                "Temperature sensors: no readings available."
+            )
+            return
+        cpu = summary.get("CPU")
+        gpu = summary.get("GPU")
+        parts = []
+        if cpu:
+            parts.append("CPU: " + cpu)
+        if gpu:
+            parts.append("GPU: " + gpu)
+        self.stress_sensor_label.setText(
+            "Live sensors — " + " | ".join(parts)
+            if parts
+            else "Live sensors — " + "; ".join(summary.values())
+        )
 
     def update_stress_duration_controls(self):
 
@@ -2556,6 +2720,8 @@ class SpeedBench(QMainWindow):
                 self.stress_duration_seconds,
                 thread_count
             )
+            self.refresh_stress_sensor_summary()
+            self.stress_sensor_timer.start()
         except Exception as error:
             self.reset_stress_controls()
             self.stress_status_label.setText("Failed to start")
@@ -2671,6 +2837,7 @@ class SpeedBench(QMainWindow):
 
     def reset_stress_controls(self):
 
+        self.stress_sensor_timer.stop()
         self.stress_duration_selector.setEnabled(
             not self.stress_unlimited_checkbox.isChecked()
         )
@@ -2905,8 +3072,17 @@ class SpeedBench(QMainWindow):
             ),
         )
 
+    def stop_running_device_benchmark(self):
+        for worker in list(self.device_workers):
+            worker.requestInterruption()
+        self.stop_device_benchmark_button.setEnabled(False)
+        self.device_benchmark_status.setText(
+            "Cancelling the running device benchmark..."
+        )
+
     def start_device_benchmark(self, benchmark_type, benchmark):
 
+        self.stop_device_benchmark_button.setEnabled(True)
         worker = DeviceBenchmarkWorker(benchmark_type, benchmark, self)
         worker.completed.connect(self.device_benchmark_completed)
         worker.failed.connect(self.device_benchmark_failed)
@@ -2924,6 +3100,7 @@ class SpeedBench(QMainWindow):
 
     def device_benchmark_completed(self, benchmark_type, result):
 
+        self.stop_device_benchmark_button.setEnabled(False)
         if benchmark_type == "GPU":
             device_name = result["device_name"]
             location = ""
@@ -3099,6 +3276,12 @@ class SpeedBench(QMainWindow):
 
     def device_benchmark_failed(self, benchmark_type, message):
 
+        self.stop_device_benchmark_button.setEnabled(False)
+        if message == "Cancelled":
+            self.device_benchmark_status.setText(
+                f"{benchmark_type} benchmark cancelled."
+            )
+            return
         if benchmark_type == "GPU":
             self.run_gpu_button.setEnabled(True)
         elif benchmark_type == "GPU Precision":
@@ -3218,6 +3401,7 @@ class SpeedBench(QMainWindow):
 
         self.completed_stages = 0
         self.total_stages = len(dataset_sizes) * len(self.algorithms)
+        self.benchmark_cancel_requested = False
 
         self.current_dataset = None
         self.current_algorithm = None
@@ -3676,6 +3860,18 @@ class SpeedBench(QMainWindow):
         self.benchmark_runner.read_error()
 
         self.reset_benchmark_controls()
+        if self.benchmark_cancel_requested:
+            self.benchmark_cancel_requested = False
+            self.benchmark_status.setText("Cancelled")
+            self.benchmark_stage.setText(
+                "The benchmark was stopped. No partial results were saved."
+            )
+            QMessageBox.information(
+                self,
+                "Benchmark Cancelled",
+                "The running benchmark was stopped.",
+            )
+            return
 
         output = self.benchmark_runner.output
 
@@ -3827,6 +4023,7 @@ class SpeedBench(QMainWindow):
         )
 
         self.progress_bar.setValue(100)
+        self.refresh_overall_category_scores()
 
         # Update Dashboard
         self.test_count = self.database.get_result_count()
@@ -3889,8 +4086,20 @@ class SpeedBench(QMainWindow):
             "You can now upload these results to the online leaderboard."
         )
 
+    def stop_running_benchmark(self):
+        if not self.benchmark_runner.is_running():
+            return
+        self.benchmark_cancel_requested = True
+        self.stop_benchmark_button.setEnabled(False)
+        self.benchmark_status.setText("Cancelling")
+        self.benchmark_stage.setText(
+            "Stopping the benchmark engine..."
+        )
+        self.benchmark_runner.process.kill()
+
     def reset_benchmark_controls(self):
 
+        self.stop_benchmark_button.setEnabled(False)
         self.benchmark_page_button.setEnabled(True)
 
         self.benchmark_page_button.setText(
@@ -3949,6 +4158,43 @@ class SpeedBench(QMainWindow):
     # =================================================
     # ONLINE SUBMISSION
     # =================================================
+
+    def export_html_benchmark_report(self):
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Benchmark Report",
+            "speedbench-report.html",
+            "HTML report (*.html)",
+        )
+        if not file_path:
+            return
+        try:
+            snapshot = self.get_current_benchmark_snapshot()
+            scores = get_overall_category_scores(
+                self.database.get_all_history(),
+                self.database.get_device_benchmarks(),
+                self.last_benchmark_results,
+            )
+            write_html_benchmark_report(
+                file_path,
+                self.system_info,
+                snapshot,
+                sensor_summary=self.get_stress_sensor_summary(),
+                environment=get_power_environment(),
+                category_scores=scores,
+            )
+        except (OSError, TypeError, ValueError) as error:
+            QMessageBox.critical(
+                self,
+                "Report Export Failed",
+                f"Could not export the benchmark report: {error}",
+            )
+            return
+        QMessageBox.information(
+            self,
+            "Report Exported",
+            f"Benchmark report exported to:\n{file_path}",
+        )
 
     def upload_benchmark_results(self):
 
@@ -4407,7 +4653,8 @@ class SpeedBench(QMainWindow):
         description = QLabel(
             "Rankings are calculated using the median of recorded benchmark "
             "sessions. Export or import your complete local history as a "
-            "SpeedBench JSON file."
+            "SpeedBench JSON file. Scores show throughput points "
+            "(1,000 input elements sorted per second)."
         )
         description.setObjectName("Muted")
         layout.addWidget(description)
@@ -4429,7 +4676,7 @@ class SpeedBench(QMainWindow):
             "Processor",
             "Median Time",
             "Sessions",
-            "Percentile",
+            "Score (pts)",
         ])
 
         self.leaderboard_table.horizontalHeader().setSectionResizeMode(
@@ -4536,7 +4783,7 @@ class SpeedBench(QMainWindow):
                     result["cpu_name"],
                     f'{result["median_time"]:.4f} ms',
                     str(result["test_count"]),
-                    f'{result.get("percentile", 100):.1f}%'
+                    f'{sorting_score_points(dataset_size, result["median_time"]):,.0f}'
                 ]
 
                 for column, value in enumerate(values):
@@ -4601,7 +4848,8 @@ class SpeedBench(QMainWindow):
                     str(result["rank"]),
                     result["cpu_name"],
                     f'{result["median_time_ms"]:.4f} ms',
-                    str(result["submission_count"])
+                    str(result["submission_count"]),
+                    f'{sorting_score_points(dataset_size, result["median_time_ms"]):,.0f}'
                 ]
 
                 for column, value in enumerate(values):
@@ -4878,6 +5126,336 @@ class SpeedBench(QMainWindow):
                     column,
                     item
                 )
+
+    # =================================================
+    # BENCHMARK PROFILES
+    # =================================================
+
+    def get_current_benchmark_snapshot(self):
+        hardware = {
+            "cpu_name": self.system_info["cpu_name"],
+            "physical_cores": self.system_info["physical_cores"],
+            "logical_threads": self.system_info["logical_threads"],
+            "total_ram_gb": (
+                float(self.system_info["total_ram"]) / (1024 ** 3)
+                if self.system_info["total_ram"] else 0
+            ),
+            "os_name": self.system_info["os_name"],
+            "os_version": self.system_info["os_version"],
+            "architecture": self.system_info["architecture"],
+        }
+        settings = {
+            "theme": self.current_theme,
+            "thread_count": int(self.current_thread_count),
+            "input_pattern": str(self.current_input_pattern),
+        }
+        results = {}
+
+        if self.last_benchmark_results:
+            for dataset_size, algorithms in self.last_benchmark_results.items():
+                dataset_label = (
+                    f"{int(dataset_size) // 1000000}M"
+                    if int(dataset_size) >= 1000000
+                    else f"{int(dataset_size) // 1000}K"
+                )
+                for algorithm, time_ms in algorithms.items():
+                    results[f"{algorithm} ({dataset_label})"] = float(time_ms)
+        else:
+            history = self.database.get_all_history()
+            if history:
+                latest = history[0]
+                dataset_label = (
+                    f"{latest['dataset_size'] // 1000000}M"
+                    if latest["dataset_size"] >= 1000000
+                    else f"{latest['dataset_size'] // 1000}K"
+                )
+                for algorithm in self.algorithms:
+                    column = self.get_algorithm_column(algorithm)
+                    value = latest.get(column)
+                    if value is not None:
+                        results[f"{algorithm} ({dataset_label})"] = float(value)
+
+        for benchmark in self.database.get_device_benchmarks():
+            device_name = benchmark["device_name"]
+            metric_name = benchmark["metric_one_name"]
+            key = f'{benchmark["device_type"]}: {device_name} - {metric_name}'
+            results[key] = float(benchmark["metric_one_value"])
+            if benchmark["metric_two_name"] and benchmark["metric_two_value"] is not None:
+                results[
+                    f'{benchmark["device_type"]}: {device_name} - '
+                    f'{benchmark["metric_two_name"]}'
+                ] = float(benchmark["metric_two_value"])
+
+        return {
+            "hardware": hardware,
+            "settings": settings,
+            "results": results,
+        }
+
+    def create_profiles_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(35, 30, 35, 30)
+        layout.setSpacing(20)
+
+        title = QLabel("Benchmark Profiles")
+        title.setObjectName("PageTitle")
+        subtitle = QLabel(
+            "Save complete benchmark snapshots and compare future results "
+            "with a named baseline."
+        )
+        subtitle.setObjectName("Muted")
+        subtitle.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+
+        actions = QHBoxLayout()
+        self.save_profile_button = QPushButton("Save Current Profile")
+        self.load_profile_button = QPushButton("Load Settings")
+        self.rename_profile_button = QPushButton("Rename")
+        self.delete_profile_button = QPushButton("Delete")
+        self.save_profile_button.clicked.connect(self.save_benchmark_profile)
+        self.load_profile_button.clicked.connect(self.load_benchmark_profile)
+        self.rename_profile_button.clicked.connect(self.rename_benchmark_profile)
+        self.delete_profile_button.clicked.connect(self.delete_benchmark_profile)
+        actions.addWidget(self.save_profile_button)
+        actions.addWidget(self.load_profile_button)
+        actions.addWidget(self.rename_profile_button)
+        actions.addWidget(self.delete_profile_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        profile_controls = QHBoxLayout()
+        profile_controls.addWidget(QLabel("Profile:"))
+        self.profile_selector = QComboBox()
+        self.profile_selector.setMinimumWidth(260)
+        self.profile_selector.currentIndexChanged.connect(
+            self.refresh_profile_comparison
+        )
+        profile_controls.addWidget(self.profile_selector, 1)
+        profile_controls.addWidget(QLabel("Change threshold:"))
+        self.profile_threshold = QSpinBox()
+        self.profile_threshold.setRange(1, 50)
+        self.profile_threshold.setValue(5)
+        self.profile_threshold.setSuffix("%")
+        self.profile_threshold.valueChanged.connect(
+            self.refresh_profile_comparison
+        )
+        profile_controls.addWidget(self.profile_threshold)
+        layout.addLayout(profile_controls)
+
+        self.profile_hardware_label = QLabel("")
+        self.profile_hardware_label.setObjectName("Muted")
+        self.profile_hardware_label.setWordWrap(True)
+        layout.addWidget(self.profile_hardware_label)
+
+        self.profile_table = QTableWidget()
+        self.profile_table.setColumnCount(5)
+        self.profile_table.setHorizontalHeaderLabels([
+            "Metric", "Baseline", "Current", "Change", "Status"
+        ])
+        self.profile_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.profile_table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.profile_table.setAlternatingRowColors(True)
+        layout.addWidget(self.profile_table)
+
+        self.profile_status_label = QLabel("")
+        self.profile_status_label.setObjectName("Muted")
+        self.profile_status_label.setWordWrap(True)
+        layout.addWidget(self.profile_status_label)
+        layout.addStretch()
+
+        self.refresh_profiles()
+        return page
+
+    def refresh_profiles(self):
+        if not hasattr(self, "profile_selector"):
+            return
+        selected_id = self.profile_selector.currentData()
+        self.profile_selector.blockSignals(True)
+        self.profile_selector.clear()
+        profiles = self.database.get_benchmark_profiles()
+        for profile in profiles:
+            date = profile["profile_date"].replace("T", " ")
+            self.profile_selector.addItem(
+                f'{profile["name"]} ({date})',
+                profile["id"],
+            )
+        self.profile_selector.blockSignals(False)
+        if selected_id is not None:
+            index = self.profile_selector.findData(selected_id)
+            if index >= 0:
+                self.profile_selector.setCurrentIndex(index)
+        self.refresh_profile_comparison()
+
+    def get_selected_profile(self):
+        profile_id = self.profile_selector.currentData()
+        if profile_id is None:
+            return None
+        for profile in self.database.get_benchmark_profiles():
+            if profile["id"] == profile_id:
+                return profile
+        return None
+
+    def save_benchmark_profile(self):
+        name, accepted = QInputDialog.getText(
+            self,
+            "Save Benchmark Profile",
+            "Profile name:",
+        )
+        if not accepted:
+            return
+        try:
+            snapshot = self.get_current_benchmark_snapshot()
+            self.database.save_benchmark_profile(
+                name,
+                snapshot["hardware"],
+                snapshot["settings"],
+                snapshot["results"],
+            )
+        except (TypeError, ValueError) as error:
+            QMessageBox.warning(
+                self,
+                "Could Not Save Profile",
+                str(error),
+            )
+            return
+        self.refresh_profiles()
+        QMessageBox.information(
+            self,
+            "Profile Saved",
+            f'Benchmark profile "{name.strip()}" was saved.',
+        )
+
+    def load_benchmark_profile(self):
+        profile = self.get_selected_profile()
+        if profile is None:
+            QMessageBox.information(
+                self,
+                "No Profile Selected",
+                "Create or select a benchmark profile first.",
+            )
+            return
+        settings = profile["settings"]
+        if "theme" in settings and settings["theme"] in self.THEMES:
+            self.apply_theme(settings["theme"])
+        thread_count = int(settings.get("thread_count", 1))
+        thread_index = self.thread_count_selector.findData(thread_count)
+        if thread_index >= 0:
+            self.thread_count_selector.setCurrentIndex(thread_index)
+        pattern = str(settings.get("input_pattern", "random"))
+        pattern_index = self.input_pattern_selector.findData(pattern)
+        if pattern_index >= 0:
+            self.input_pattern_selector.setCurrentIndex(pattern_index)
+        QMessageBox.information(
+            self,
+            "Profile Settings Loaded",
+            f'Settings from "{profile["name"]}" were applied.',
+        )
+
+    def rename_benchmark_profile(self):
+        profile = self.get_selected_profile()
+        if profile is None:
+            return
+        name, accepted = QInputDialog.getText(
+            self,
+            "Rename Benchmark Profile",
+            "Profile name:",
+            text=profile["name"],
+        )
+        if not accepted:
+            return
+        try:
+            self.database.rename_benchmark_profile(profile["id"], name)
+        except (TypeError, ValueError) as error:
+            QMessageBox.warning(self, "Could Not Rename Profile", str(error))
+            return
+        self.refresh_profiles()
+
+    def delete_benchmark_profile(self):
+        profile = self.get_selected_profile()
+        if profile is None:
+            return
+        confirmed = QMessageBox.question(
+            self,
+            "Delete Benchmark Profile",
+            f'Delete "{profile["name"]}"?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if confirmed != QMessageBox.StandardButton.Yes:
+            return
+        self.database.delete_benchmark_profile(profile["id"])
+        self.refresh_profiles()
+
+    def refresh_profile_comparison(self):
+        if not hasattr(self, "profile_table"):
+            return
+        profile = self.get_selected_profile()
+        if profile is None:
+            self.profile_hardware_label.setText("No benchmark profiles saved.")
+            self.profile_status_label.setText("")
+            self.profile_table.setRowCount(0)
+            return
+
+        hardware = profile["hardware"]
+        ram_gb = hardware.get("total_ram_gb", 0)
+        self.profile_hardware_label.setText(
+            f'{hardware.get("cpu_name", "Unknown CPU")} | '
+            f'{hardware.get("physical_cores", 0)} physical cores | '
+            f'{ram_gb:.1f} GB RAM | '
+            f'{hardware.get("os_name", "Unknown OS")}'
+        )
+
+        current = self.get_current_benchmark_snapshot()["results"]
+        lower_is_better = {
+            key for key in set(profile["results"]) | set(current)
+            if "sort" in key.lower()
+            or "duration" in key.lower()
+            or "ms)" in key.lower()
+            or "latency" in key.lower()
+        }
+        comparisons = compare_benchmark_profiles(
+            profile["results"],
+            current,
+            threshold_percent=float(self.profile_threshold.value()),
+            lower_is_better_keys=lower_is_better,
+        )
+        self.profile_table.setRowCount(len(comparisons))
+        for row, item in enumerate(comparisons):
+            baseline = item["baseline"]
+            current_value = item["current"]
+            if item["change_percent"] is None:
+                change = "Missing"
+            else:
+                change = f'{item["change_percent"]:+.1f}%'
+            values = [
+                item["name"],
+                f"{baseline:.2f}" if baseline is not None else "Missing",
+                f"{current_value:.2f}" if current_value is not None else "Missing",
+                change,
+                item["status"].title(),
+            ]
+            for column, value in enumerate(values):
+                table_item = QTableWidgetItem(str(value))
+                table_item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignCenter
+                )
+                self.profile_table.setItem(row, column, table_item)
+
+        statuses = {}
+        for item in comparisons:
+            statuses[item["status"]] = statuses.get(item["status"], 0) + 1
+        summary = ", ".join(
+            f"{count} {status}"
+            for status, count in sorted(statuses.items())
+        )
+        self.profile_status_label.setText(
+            summary or "No comparable benchmark values."
+        )
 
     # =================================================
     # PLACEHOLDER
@@ -5161,6 +5739,68 @@ class SpeedBench(QMainWindow):
             widget._speedbench_accessibility_stylesheet = (
                 scaled_stylesheet
             )
+
+    def check_for_application_updates(self):
+        self.check_updates_button.setEnabled(False)
+        self.check_updates_button.setText("Checking...")
+        QApplication.processEvents()
+        try:
+            response = requests.get(
+                "https://api.github.com/repos/Braydena1001/SpeedBench/releases/latest",
+                timeout=15,
+                headers={"Accept": "application/vnd.github+json"},
+            )
+            response.raise_for_status()
+            release = response.json()
+            latest = str(release.get("tag_name") or "").lstrip("v")
+            if not latest:
+                raise RuntimeError("The latest release did not include a version.")
+
+            def version_parts(value):
+                return tuple(
+                    int(part)
+                    for part in re.findall(r"\d+", value)
+                )
+
+            current_parts = version_parts(self.BENCHMARK_VERSION)
+            latest_parts = version_parts(latest)
+            if latest_parts <= current_parts:
+                QMessageBox.information(
+                    self,
+                    "SpeedBench Is Up to Date",
+                    f"Your installed version is {self.BENCHMARK_VERSION}; "
+                    f"the latest release is {latest}.",
+                )
+                return
+
+            confirmed = QMessageBox.question(
+                self,
+                "Update Available",
+                f"SpeedBench {latest} is available. "
+                f"You are running {self.BENCHMARK_VERSION}.\n\n"
+                "Open the release page?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirmed == QMessageBox.StandardButton.Yes:
+                webbrowser.open(
+                    str(release.get("html_url")
+                        or "https://github.com/Braydena1001/SpeedBench/releases")
+                )
+        except requests.RequestException as error:
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                f"Could not check for updates: {error}",
+            )
+        except (RuntimeError, TypeError, ValueError) as error:
+            QMessageBox.warning(
+                self,
+                "Update Check Failed",
+                str(error),
+            )
+        finally:
+            self.check_updates_button.setEnabled(True)
+            self.check_updates_button.setText("Check for Updates")
 
     def change_page(self, index):
 

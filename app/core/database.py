@@ -945,6 +945,28 @@ class SpeedBenchDatabase:
             for row in rows
         ]
 
+    def rename_benchmark_profile(self, profile_id, name):
+        name = str(name).strip()
+        if not name:
+            raise ValueError("Profile name cannot be empty.")
+        with self.connect() as connection:
+            cursor = connection.execute("""
+                UPDATE benchmark_profiles
+                SET name = ?
+                WHERE id = ?
+            """, (name, profile_id))
+            if cursor.rowcount == 0:
+                raise ValueError("Benchmark profile not found.")
+
+    def delete_benchmark_profile(self, profile_id):
+        with self.connect() as connection:
+            cursor = connection.execute("""
+                DELETE FROM benchmark_profiles
+                WHERE id = ?
+            """, (profile_id,))
+            if cursor.rowcount == 0:
+                raise ValueError("Benchmark profile not found.")
+
     def get_result_count(self):
 
         with self.connect() as connection:
