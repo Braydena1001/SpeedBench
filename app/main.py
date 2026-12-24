@@ -129,7 +129,7 @@ class SpeedBench(QMainWindow):
 
     startup_ready = Signal()
 
-    BENCHMARK_VERSION = "0.4.4"
+    BENCHMARK_VERSION = "0.4.5"
     THEMES = {
         "Dark": {
             "window": "#111318", "sidebar": "#191C23", "panel": "#191C23",
@@ -5785,6 +5785,23 @@ class SpeedBench(QMainWindow):
                 webbrowser.open(
                     str(release.get("html_url")
                         or "https://github.com/Braydena1001/SpeedBench/releases")
+                )
+        except requests.HTTPError as error:
+            if (error.response is not None
+                    and error.response.status_code == 404):
+                QMessageBox.information(
+                    self,
+                    "No Stable Release Found",
+                    "GitHub has no stable SpeedBench release yet. "
+                    "Publish a stable release, not a pre-release, then "
+                    "check again.\n\n"
+                    "https://github.com/Braydena1001/SpeedBench/releases",
+                )
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Update Check Failed",
+                    f"Could not check for updates: {error}",
                 )
         except requests.RequestException as error:
             QMessageBox.warning(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.5
+
 ### Added
 
 - Added a Benchmark Profiles page for saving named benchmark snapshots,
@@ -14,6 +16,11 @@
   controls for CPU sorting and focused device benchmarks.
 - Added battery, AC-power, and Windows power-plan context for reports.
 - Added a sidebar update check using the GitHub latest-release API.
+
+### Changed
+
+- Updated the application, benchmark submissions, and API version to `0.4.5`.
+- Clarified the update-check message when no stable GitHub release exists.
 
 ## v0.4.4
 
